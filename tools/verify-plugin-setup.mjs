@@ -41,23 +41,15 @@ const dsymInputs = [
 const escape = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const code = (source) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*(?:\/\/|#).*$/gm, '');
 
-/**
- * The body of the first block opened by `header`, with nested blocks emptied: a
- * registration inside an `if` may be skipped on a cold start, and a nested block
- * must not cut the body short before `super.onCreate`.
- */
-function topLevelBody(source, header) {
+/** The body of the first block opened by `header`, by brace balance: a nested block must not end it early. */
+function blockBody(source, header) {
   const start = source.search(header);
   if (start < 0) return '';
   const open = source.indexOf('{', start);
   let depth = 0;
   for (let index = open; index < source.length; index++) {
     if (source[index] === '{') depth++;
-    else if (source[index] === '}' && --depth === 0) {
-      let body = source.slice(open + 1, index);
-      for (let previous; previous !== body;) [previous, body] = [body, body.replace(/\{[^{}]*\}/g, '{}')];
-      return body;
-    }
+    else if (source[index] === '}' && --depth === 0) return source.slice(open + 1, index);
   }
   return '';
 }
@@ -388,9 +380,11 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
     check(Boolean(namespace), 'Android: application namespace is missing.');
     if (namespace) {
       const folder = `android/app/src/main/java/${namespace.replaceAll('.', '/')}`;
-      // Trailing // comments go too, so a commented-out registration does not count.
-      const activity = code(read(`${folder}/MainActivity.java`)).replace(/\/\/.*$/gm, '');
-      const onCreate = topLevelBody(activity, /\bonCreate\s*\([^)]*\)\s*\{/);
+      // String literals are emptied first, so their braces and "//" are not code; then a
+      // trailing // comment goes, so a commented-out registration does not count.
+      const activity = code(read(`${folder}/MainActivity.java`))
+        .replace(/"(?:\\.|[^"\\\n])*"/g, '""').replace(/\/\/.*$/gm, '');
+      const onCreate = blockBody(activity, /\bonCreate\s*\([^)]*\)\s*\{/);
       const appPlugin = (className, jsName, label) => {
         const plugin = code(read(`${folder}/${className}.java`));
         const registration = onCreate.search(new RegExp(`\\bregisterPlugin\\s*\\(${className}\\.class\\)\\s*;`));

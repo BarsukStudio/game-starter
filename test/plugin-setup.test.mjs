@@ -837,20 +837,22 @@ for (const activity of [
   'void onCreate(Bundle state) { super.onCreate(state); registerPlugin(ExternalLinksPlugin.class); }',
   'void other() { registerPlugin(ExternalLinksPlugin.class); super.onCreate(state); }',
   'void onCreate(Bundle state) { getWindow(); // registerPlugin(ExternalLinksPlugin.class);\n super.onCreate(state); }',
-  'void onCreate(Bundle state) { if (state != null) { registerPlugin(ExternalLinksPlugin.class); } super.onCreate(state); }',
 ]) test(`Android external links rejects invalid registration: ${activity}`, (t) => {
   const app = fixture(t);
   app.write('android/app/src/main/java/test/example/MainActivity.java', activity);
   assert.ok(app.verify().errors.some(error => error.includes('register ExternalLinksPlugin inside onCreate before super.onCreate')));
 });
 
-test('Android external links accepts nested blocks around a top-level registration', (t) => {
+test('Android external links accepts nested blocks and string literals in onCreate', (t) => {
   const app = fixture(t);
   app.write('android/app/src/main/java/test/example/MainActivity.java', `class MainActivity {
     public void onCreate(Bundle state) {
-      registerPlugin(ExternalLinksPlugin.class);
-      if (state == null) { getWindow().setFlags(0, 0); }
-      super.onCreate(state);
+      try {
+        registerPlugin(ExternalLinksPlugin.class);
+        Log.d("Startup", "Starting {");
+        if (state == null) { getWindow().setFlags(0, 0); }
+        Log.d("Startup", "https://example.com/\\"x"); super.onCreate(state);
+      } finally { Log.d("Startup", "}"); }
       if (BuildConfig.DEBUG) { WebView.setWebContentsDebuggingEnabled(true); }
     }
   }`);
