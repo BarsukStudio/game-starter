@@ -48,6 +48,18 @@ imported dependency; the bundler still resolves it.
 4. For new mobile targets only, initialize `capacitor.config.json` with the game's
    own identity/web output and run `npx cap add android` and/or `npx cap add ios`.
    Do not run `cap add` over existing targets or replace published app identities.
+5. On Android, copy `template/native/android/ExternalLinksPlugin.java` into the
+   application package folder next to `MainActivity.java`, replace
+   `YOUR_APPLICATION_PACKAGE` with the app namespace, and call
+   `registerPlugin(ExternalLinksPlugin.class);` in `MainActivity.onCreate` before
+   `super.onCreate`. Capacitor opens an external http(s) link from the WebView with
+   `Bridge.launchIntent`, which catches only `ActivityNotFoundException`: when the
+   default https handler is another app's non-exported activity, the launch throws
+   `SecurityException` and the game crashes on a privacy, rate or store link. The
+   plugin opens such links itself, falls back to the system chooser and otherwise
+   stays in the game; the app's own origin still loads in the WebView. The verifier
+   checks the source and its registration. It does not prove that a link opens on a
+   device.
 
 Read the installed version table without duplicating it in another document:
 

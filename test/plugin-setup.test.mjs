@@ -10,6 +10,9 @@ import { verifyPluginSetup } from '../tools/verify-plugin-setup.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(new URL('../template/plugins-manifest.json', import.meta.url), 'utf8'));
 
+const externalLinksPlugin = fs.readFileSync(new URL('../template/native/android/ExternalLinksPlugin.java', import.meta.url), 'utf8')
+  .replace('YOUR_APPLICATION_PACKAGE', 'test.example');
+
 function fixture(t, { diagnostics = true, purchasePin } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'starter-plugin-setup-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -60,6 +63,9 @@ implementation "com.google.firebase:firebase-crashlytics-ndk:$firebaseCrashlytic
   write('android/capacitor.settings.gradle', Object.keys(plugins).map((name) => `include ':${name.replace(/^@/, '').replace('/', '-')}'`).join('\n'));
   write('android/app/src/main/assets/capacitor.plugins.json', Object.keys(plugins).map((pkg) => ({ pkg })));
   write('android/app/src/main/AndroidManifest.xml', '<manifest><application/></manifest>');
+  write('android/app/src/main/java/test/example/ExternalLinksPlugin.java', externalLinksPlugin);
+  write('android/app/src/main/java/test/example/MainActivity.java',
+    'class MainActivity { public void onCreate(Bundle state) { registerPlugin(ExternalLinksPlugin.class); super.onCreate(state); } }');
   write('android/app/google-services.json', { project_info: { project_id: 'test' }, client: [{ client_info: { mobilesdk_app_id: '1:1:android:test', android_client_info: { package_name: 'test.example' } } }] });
   write('ios/App/Podfile', `platform :ios, '${manifest.ios.deploymentTarget}'\n${Object.values(plugins).map(([pod]) => `pod '${pod}'`).join('\n')}\npod 'WebViewNativeUIEngine', :path => '../../node_modules/@webview-native-ui/engine'`);
   const lock = Object.entries(plugins).map(([name, [pod]]) => `  - ${pod} (${entries[`node_modules/${name}`].version}):`).join('\n')
@@ -765,7 +771,7 @@ function consentFixture(t) {
   app.write('android/app/src/main/java/test/example/ConsentSignalsPlugin.java',
     fs.readFileSync(new URL('../template/native/android/ConsentSignalsPlugin.java', import.meta.url), 'utf8').replace('YOUR_APPLICATION_PACKAGE', 'test.example'));
   app.write('android/app/src/main/java/test/example/MainActivity.java',
-    'class MainActivity { public void onCreate(Bundle state) { registerPlugin(ConsentSignalsPlugin.class); super.onCreate(state); } }');
+    'class MainActivity { public void onCreate(Bundle state) { registerPlugin(ConsentSignalsPlugin.class); registerPlugin(ExternalLinksPlugin.class); super.onCreate(state); } }');
   app.write('ios/App/App/ConsentSignalsPlugin.swift', fs.readFileSync(new URL('../template/native/ios/ConsentSignalsPlugin.swift', import.meta.url), 'utf8'));
   app.write('ios/App/App/Info.plist', { UIMainStoryboardFile: 'Main' });
   app.write('ios/App/App/Base.lproj/Main.storyboard', '<document initialViewController="main"><viewController id="main" customClass="GameBridgeViewController" customModule="App"/></document>');
@@ -821,10 +827,29 @@ test('native consent rejects missing privacy reason and wrong initial controller
 test('explicit consent flag detects absent integration even without JS opt-in', (t) => {
   const app = fixture(t);
   const errors = app.verify({ consent: true }).errors;
-  assert.ok(errors.some(error => error.includes('MainActivity.java')));
+  assert.ok(errors.some(error => error.includes('register ConsentSignalsPlugin')));
+  assert.ok(errors.some(error => error.includes('ConsentSignalsPlugin.java')));
   assert.ok(errors.some(error => error.includes('ConsentSignalsPlugin.swift')));
 });
 
+for (const activity of [
+  'void onCreate(Bundle state) { /* registerPlugin(ExternalLinksPlugin.class); */ super.onCreate(state); }',
+  'void onCreate(Bundle state) { super.onCreate(state); registerPlugin(ExternalLinksPlugin.class); }',
+  'void other() { registerPlugin(ExternalLinksPlugin.class); super.onCreate(state); }',
+]) test(`Android external links rejects invalid registration: ${activity}`, (t) => {
+  const app = fixture(t);
+  app.write('android/app/src/main/java/test/example/MainActivity.java', activity);
+  assert.ok(app.verify().errors.some(error => error.includes('register ExternalLinksPlugin inside onCreate before super.onCreate')));
+});
+
+test('Android external links requires the plugin source in the application package', (t) => {
+  const app = fixture(t);
+  app.write('android/app/src/main/java/test/example/ExternalLinksPlugin.java', externalLinksPlugin.replace('package test.example;', 'package other.example;'));
+  assert.ok(app.verify().errors.some(error => error.includes('ExternalLinksPlugin must declare the application package')));
+  app.remove('android/app/src/main/java/test/example/ExternalLinksPlugin.java');
+  assert.ok(app.verify().errors.some(error => error.includes('ExternalLinksPlugin.java')));
+  assert.deepEqual(app.verify({ targets: ['web', 'ios'] }).errors, []);
+});
 
 const metaPackage = '@capgo/capacitor-facebook-analytics';
 const metaAndroidManifest = `<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"><application>

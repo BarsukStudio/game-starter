@@ -362,23 +362,28 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
       check(appGradle.includes('com.google.firebase:firebase-analytics:$firebaseAnalyticsVersion'),
         'CAS Android Analytics: Application needs the pinned Firebase Analytics dependency.');
     }
-    if (consent) {
-      const namespace = appGradle.match(/\bnamespace\s*=?\s*['"]([^'"]+)['"]/)?.[1]
-        ?? appGradle.match(/\bapplicationId\s*=?\s*['"]([^'"]+)['"]/)?.[1];
-      check(Boolean(namespace), 'Android consent: application namespace is missing.');
-      if (namespace) {
-        const folder = `android/app/src/main/java/${namespace.replaceAll('.', '/')}`;
-        const activity = code(read(`${folder}/MainActivity.java`));
-        const plugin = code(read(`${folder}/ConsentSignalsPlugin.java`));
-        const onCreate = activity.match(/\bonCreate\s*\([^)]*\)\s*\{([^}]*?)\}/)?.[1] ?? '';
-        const registration = onCreate.search(/\bregisterPlugin\s*\(ConsentSignalsPlugin\.class\)\s*;/);
+    const namespace = appGradle.match(/\bnamespace\s*=?\s*['"]([^'"]+)['"]/)?.[1]
+      ?? appGradle.match(/\bapplicationId\s*=?\s*['"]([^'"]+)['"]/)?.[1];
+    check(Boolean(namespace), 'Android: application namespace is missing.');
+    if (namespace) {
+      const folder = `android/app/src/main/java/${namespace.replaceAll('.', '/')}`;
+      const activity = code(read(`${folder}/MainActivity.java`));
+      const onCreate = activity.match(/\bonCreate\s*\([^)]*\)\s*\{([^}]*?)\}/)?.[1] ?? '';
+      const appPlugin = (className, jsName, label) => {
+        const plugin = code(read(`${folder}/${className}.java`));
+        const registration = onCreate.search(new RegExp(`\\bregisterPlugin\\s*\\(${className}\\.class\\)\\s*;`));
         check(registration >= 0 && onCreate.search(/\bsuper\.onCreate\s*\(/) > registration,
-          'Android consent: register ConsentSignalsPlugin inside onCreate before super.onCreate.');
+          `${label}: register ${className} inside onCreate before super.onCreate.`);
         check(new RegExp(`\\bpackage\\s+${escape(namespace)}\\s*;`).test(plugin)
-          && /@CapacitorPlugin\(name\s*=\s*"ConsentSignals"\)/.test(plugin)
-          && /class ConsentSignalsPlugin extends Plugin/.test(plugin),
-          'Android consent: ConsentSignalsPlugin must declare the application package and Capacitor name.');
-      }
+          && new RegExp(`@CapacitorPlugin\\(name\\s*=\\s*"${jsName}"\\)`).test(plugin)
+          && new RegExp(`class ${className} extends Plugin`).test(plugin),
+          `${label}: ${className} must declare the application package and Capacitor name.`);
+      };
+      // Capacitor's Bridge.launchIntent catches only ActivityNotFoundException: a
+      // default https handler whose activity is not exported threw SecurityException
+      // from a privacy or store link and crashed the app.
+      appPlugin('ExternalLinksPlugin', 'ExternalLinks', 'Android external links');
+      if (consent) appPlugin('ConsentSignalsPlugin', 'ConsentSignals', 'Android consent');
     }
     if (meta) {
       const source = xml('android/app/src/main/AndroidManifest.xml');
