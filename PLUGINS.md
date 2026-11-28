@@ -57,9 +57,9 @@ imported dependency; the bundler still resolves it.
    default https handler is another app's non-exported activity, the launch throws
    `SecurityException` and the game crashes on a privacy, rate or store link. The
    plugin opens such links itself, falls back to the system chooser and otherwise
-   stays in the game; the app's own origin still loads in the WebView. The verifier
-   checks the source and its registration. It does not prove that a link opens on a
-   device.
+   stays in the game; the app's own origin and `server.allowNavigation` hosts still
+   load in the WebView. The verifier checks the source and its registration. It does
+   not prove that a link opens on a device.
 
 Read the installed version table without duplicating it in another document:
 

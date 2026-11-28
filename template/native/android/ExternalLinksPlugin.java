@@ -11,7 +11,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  * Capacitor's own Bridge.launchIntent catches only ActivityNotFoundException, so a
  * default handler whose activity is not exported threw SecurityException and crashed
  * the game. A failed launch falls back to the system chooser; the app's own origin
- * still loads in the WebView.
+ * and server.allowNavigation hosts still load in the WebView.
  */
 @CapacitorPlugin(name = "ExternalLinks")
 public class ExternalLinksPlugin extends Plugin {
@@ -21,6 +21,8 @@ public class ExternalLinksPlugin extends Plugin {
         if (!"http".equals(scheme) && !"https".equals(scheme)) return null;
         Uri app = Uri.parse(getBridge().getAppUrl());
         if (scheme.equals(app.getScheme()) && app.getHost() != null && app.getHost().equals(url.getHost())) return null;
+        // Hosts listed in server.allowNavigation stay in the WebView, as Capacitor itself does.
+        if (getBridge().getAppAllowNavigationMask().matches(url.getHost())) return null;
 
         Intent view = new Intent(Intent.ACTION_VIEW, url);
         try {
