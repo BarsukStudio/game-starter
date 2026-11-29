@@ -10,6 +10,11 @@ import { verifyPluginSetup } from '../tools/verify-plugin-setup.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(new URL('../template/plugins-manifest.json', import.meta.url), 'utf8'));
 
+// The reviewed purchase bridge, as the starter's archive ships it.
+const purchaseArchive = new URL(`../template/${manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].slice(5)}`, import.meta.url);
+const purchaseSource = spawnSync('tar', ['-xzOf', fileURLToPath(purchaseArchive), 'package/ios/Sources/PurchasePlugin/PurchasePlugin.swift'], { encoding: 'utf8' }).stdout;
+const purchaseSourcePath = 'node_modules/capacitor-plugin-cdv-purchase/ios/Sources/PurchasePlugin/PurchasePlugin.swift';
+
 const externalLinksPlugin = fs.readFileSync(new URL('../template/native/android/ExternalLinksPlugin.java', import.meta.url), 'utf8')
   .replace('YOUR_APPLICATION_PACKAGE', 'test.example');
 
@@ -35,6 +40,7 @@ function fixture(t, { diagnostics = true, purchasePin } = {}) {
     entries[`node_modules/${name}`] = { version, resolved: pin, integrity: archive?.integrity ?? `fixture-${name}` };
     write(`node_modules/${name}/package.json`, { name, version });
   }
+  write(purchaseSourcePath, purchaseSource);
   write('package.json', pkg);
   write('package-lock.json', { packages: entries });
   write('node_modules/.package-lock.json', { packages: entries });
@@ -540,13 +546,14 @@ test('weak SwiftUICore linking may be a string, the all-architecture setting, or
   }
 });
 
-test('the reviewed iOS 15 purchase archive passes both native targets', (t) => {
+test('the npm purchase package is accepted when a game patches it to the reviewed source', (t) => {
   const purchasePin = manifest.acceptedPins['capacitor-plugin-cdv-purchase'][0];
+  assert.equal(purchasePin, '13.20.0');
   assert.deepEqual(fixture(t, { purchasePin }).verify().errors, []);
 });
 
-test('an unrelated purchase archive is rejected', (t) => {
-  const purchasePin = manifest.acceptedPins['capacitor-plugin-cdv-purchase'][0].replace('barsuk.1', 'barsuk.2');
+test('the superseded purchase archive is rejected', (t) => {
+  const purchasePin = manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].replace('barsuk.2', 'barsuk.1');
   const errors = fixture(t, { purchasePin }).verify().errors;
   assert.ok(errors.some(error => error.includes('capacitor-plugin-cdv-purchase: dependencies must pin')));
 });
@@ -554,15 +561,33 @@ test('an unrelated purchase archive is rejected', (t) => {
 for (const mismatch of ['integrity', 'version']) {
   test(`the reviewed purchase archive rejects changed ${mismatch}`, (t) => {
     const name = 'capacitor-plugin-cdv-purchase';
-    const app = fixture(t, { purchasePin: manifest.acceptedPins[name][0] });
+    const app = fixture(t);
     const lock = app.read('package-lock.json');
-    lock.packages[`node_modules/${name}`][mismatch] = mismatch === 'integrity' ? 'sha512-unreviewed' : manifest.platform.dependencies[name];
+    lock.packages[`node_modules/${name}`][mismatch] = mismatch === 'integrity' ? 'sha512-unreviewed' : '13.20.0';
     app.write('package-lock.json', lock);
     app.write('node_modules/.package-lock.json', lock);
-    if (mismatch === 'version') app.write(`node_modules/${name}/package.json`, { name, version: manifest.platform.dependencies[name] });
+    if (mismatch === 'version') app.write(`node_modules/${name}/package.json`, { name, version: '13.20.0' });
     assert.ok(app.verify().errors.some(error => error.includes(`${name}: local candidate archive must match the reviewed integrity and version.`)));
   });
 }
+
+const purchaseSourceError = 'iOS: capacitor-plugin-cdv-purchase PurchasePlugin.swift must be the reviewed source';
+for (const [label, change] of [['an unpatched npm source', (app) => app.write(purchaseSourcePath, purchaseSource.replace('call.reject("Transaction verification failed")\n                        return', ''))],
+  ['a missing source', (app) => app.remove(purchaseSourcePath)]]) {
+  test(`iOS rejects ${label} of the purchase bridge, whatever the pin`, (t) => {
+    const app = fixture(t, { purchasePin: '13.20.0' }); change(app);
+    assert.ok(app.verify().errors.some((error) => error.startsWith(purchaseSourceError)));
+    assert.ok(!app.verify({ targets: ['android'] }).errors.some((error) => error.startsWith(purchaseSourceError)));
+  });
+}
+
+test('the reviewed purchase bridge never delivers an unverified transaction and keeps iOS 15 Restore', () => {
+  const unverified = [...purchaseSource.matchAll(/case \.unverified\([^)]*\):([\s\S]*?)(?=\n\s*(?:case |\}))/g)].map((match) => match[1]);
+  assert.ok(unverified.length >= 4);
+  for (const body of unverified) assert.doesNotMatch(body, /emitTransactionUpdate|markEmittedToJs|\.finish\(\)|PaymentTransactionStatePurchased/);
+  assert.match(purchaseSource, /case \.unverified\(let transaction, let error\):[\s\S]{0,400}call\.reject\("Transaction verification failed"\)\s*return/);
+  assert.doesNotMatch(purchaseSource, /call\.reject\("refreshReceipts requires iOS 16\.0 or later"\)/);
+});
 
 for (const file of ['package-lock.json', 'node_modules/.package-lock.json', 'android/build.gradle', 'android/variables.gradle',
   'android/capacitor.settings.gradle',

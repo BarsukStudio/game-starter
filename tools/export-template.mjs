@@ -40,7 +40,8 @@ export function exportTemplate({ nativeStack, out }) {
       }
     }
   }
-  for (const tree of ['platform', 'scripts', 'native']) copy(path.join(template, tree), `${tree}/`);
+  // vendor/ carries the reviewed local archives the manifest pins with file:.
+  for (const tree of ['platform', 'scripts', 'native', 'vendor']) copy(path.join(template, tree), `${tree}/`);
   if (nativeStack === 'cas') {
     for (const tree of ['platform', 'scripts', 'native']) copy(path.join(template, 'variants/cas', tree), `${tree}/`);
   }

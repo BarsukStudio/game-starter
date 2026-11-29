@@ -470,6 +470,15 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
   }
 
   if (targets.includes('ios')) {
+    // The purchase plugin's iOS bridge must be the reviewed source, whichever way it
+    // arrives (the starter's archive, or the npm package plus a game's patch): iOS 15
+    // Restore needs its receipt metadata path, and it never delivers a StoreKit
+    // transaction that failed verification (the JS layer has no receipt validator).
+    if (declared['capacitor-plugin-cdv-purchase']) {
+      const source = path.join(root, 'node_modules/capacitor-plugin-cdv-purchase/ios/Sources/PurchasePlugin/PurchasePlugin.swift');
+      check(fs.existsSync(source) && createHash('sha256').update(fs.readFileSync(source)).digest('hex') === manifest.ios.purchasePluginSourceSha256,
+        'iOS: capacitor-plugin-cdv-purchase PurchasePlugin.swift must be the reviewed source (iOS 15 receipt metadata, no unverified delivery); install the starter archive or apply the reviewed patch.');
+    }
     // Capacitor picks the iOS package manager the same way: a CapApp-SPM folder
     // means Swift Package Manager, otherwise CocoaPods.
     const spm = fs.existsSync(path.join(root, 'ios/App/CapApp-SPM'));

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "baselineDate": "2026-11-27",
+  "baselineDate": "2026-11-29",
   "evidence": "Reviewed source/dependency baseline. Native builds, device behavior, Firebase console and store acceptance are consumer-owned checks.",
   "platform": {
     "dependencies": {
@@ -11,7 +11,7 @@
       "@capacitor-firebase/analytics": "8.6.0",
       "@capacitor-community/admob": "8.4.2",
       "capacitor-plugin-yandex-ads": "https://github.com/BarsukStudio/capacitor-plugin-yandex-ads/archive/86d30e7000a57dd8c406900f8325d0a82f0c5700.tar.gz",
-      "capacitor-plugin-cdv-purchase": "13.20.0"
+      "capacitor-plugin-cdv-purchase": "file:vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.2.tgz"
     },
     "devDependencies": {
       "vite": "8.4.0"
@@ -43,7 +43,8 @@
     "devDependencies": {
       "@capacitor/cli": "8.6.3"
     },
-    "deploymentTarget": "15.0"
+    "deploymentTarget": "15.0",
+    "purchasePluginSourceSha256": "438174d8b6a6ecf181a7d3e1c14620a67b40f86f256f82e362760216d8c7dfba"
   },
   "diagnostics": {
     "dependencies": {
@@ -80,8 +81,8 @@
       "integrity": "sha512-z2ZC0eId15iq3MMwkqoYnRitRYs51Yng990SuMih5xx/3wzG2hOGjRodaydRZRt6DywgzMH9aiSpRVoBN8miYg=="
     },
     "capacitor-plugin-cdv-purchase": {
-      "version": "13.20.0-barsuk.1",
-      "integrity": "sha512-j3QEd2ex15sC9P1eLtWaY2MiDz+lomPNjMZ/GJpIpSEqJGLUMYJi6df3NKMXU+rukLeoV28we2BzvUvjRo9Ibg=="
+      "version": "13.20.0-barsuk.2",
+      "integrity": "sha512-PxLFCZjIHvvo7lqgNCglOfiVrEVmus2hLMRaP7HFVr00wi2/D5cGMlXMv4jty3hOiBAzBTMRcem44J6tb8lw5g=="
     }
   },
   "acceptedPins": {
@@ -93,7 +94,7 @@
       "https://github.com/BarsukStudio/game-runtime/archive/69012e9fefdea477e01cb0ccc4fd53205d2c1b34.tar.gz"
     ],
     "capacitor-plugin-cdv-purchase": [
-      "file:vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.1.tgz"
+      "13.20.0"
     ]
   },
   "advertising": {

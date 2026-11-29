@@ -73,14 +73,20 @@ existing blocks; never overwrite an entire native file with a snippet.
 
 ## 2. Native advertising and purchases
 
-- The default purchase package remains the published baseline. An optional
-  reviewed local archive is listed in `acceptedPins` and `localArchives` in
-  `template/plugins-manifest.json`. Its only native change supplies application
-  metadata on iOS 15, where StoreKit 2 supports purchases/Restore but
-  `AppTransaction` requires iOS 16. Product verification and entitlement delivery
-  remain unchanged. Copy the exact archive into the consumer's `vendor/`, pin it
-  explicitly and verify lockfile/installed metadata. The archive does not ship
-  inside this starter. Adoption requires iOS 15 and iOS 16+ sandbox Restore QA.
+- The purchase baseline is the reviewed local archive
+  `template/vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.2.tgz` (npm
+  13.20.0 with two iOS bridge changes; `localArchives` holds its integrity, and
+  `export-template` copies it into the seed's `vendor/`). On iOS 15, where StoreKit 2
+  supports purchases/Restore but `AppTransaction` requires iOS 16, `refreshReceipts`
+  supplies application metadata instead of rejecting, so Restore does not fail. A
+  StoreKit transaction that failed verification is never delivered: the JS layer
+  has no receipt validator and would grant it, so the update observer only logs it
+  and `purchase()` rejects (nothing is marked, emitted or finished, so a later
+  verified delivery still goes through). The stock npm `13.20.0` pin stays in
+  `acceptedPins` for a game that patches the installed source itself (Gym). Either
+  way, `barsuk-verify-plugins` on iOS requires `PurchasePlugin.swift` to hash to
+  `ios.purchasePluginSourceSha256`. Changes require iOS 15 and iOS 16+ sandbox
+  purchase and Restore QA.
 - Put the game's ad units, provider policy, store links and product catalogue in
   its platform config. Register the real products in each store separately.
 - Android AdMob needs the game's AdMob application ID in the application manifest:
