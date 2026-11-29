@@ -68,7 +68,7 @@ earns its own extraction cycle through a second consumer that genuinely needs it
 ## Commands
 
 ```bash
-npm test              # node --test autodiscovery, Node >= 20
+npm test              # node --test autodiscovery, Node >= 22
 npm pack --dry-run    # the `files` whitelist
 ```
 
@@ -78,16 +78,14 @@ repository installs none: its parsing tests are skipped unless
 `BARSUK_VITE_ROOT=../../../Multiplatform/gym2 npm test`. Run them that way before
 reporting a change to the tool.
 
-`engines.node` is `>=20` and stays there: the manifest and the template are
-plain data and plain modules. Only the conformance runner needs
-`module.registerHooks()`, which arrived in Node 22.15 — it checks for the API
-itself and fails with a readable message rather than making the whole package
-uninstallable on Node 20. Probe it through a namespace import; a static named
-import of a missing builtin export is a link-time error, not a message.
+`engines.node` is `>=22` (Node 20 reached end of life in April 2026 and nothing
+in the studio runs it). The conformance runner needs `module.registerHooks()`,
+which arrived in Node 22.15 — it checks for the API itself and fails with a
+readable message rather than making the whole package uninstallable on an
+earlier 22. Probe it through a namespace import; a static named import of a
+missing builtin export is a link-time error, not a message.
 
-Keep the test script on autodiscovery: a quoted glob positional argument only
-works from Node 22 on. Verify against Node 20 and the current release before
-reporting a change.
+Verify against the current release before reporting a change.
 
 ## Consumption
 

@@ -19,7 +19,7 @@
 //
 // Requires Node >= 22.15 for `module.registerHooks()`. That floor is checked
 // here rather than declared in `package.json`, because the manifest and the
-// template are plain modules that run on Node 20 and making the whole package
+// template are plain modules that run on any Node 22 and making the whole package
 // uninstallable there would be a lie about what it needs.
 import * as nodeModule from 'node:module';
 import assert from 'node:assert/strict';
@@ -52,7 +52,7 @@ class SkippedCase extends Error {
 // key unique for as long as the cache is.
 let runs = 0;
 
-// Probed through the namespace, never as a named import: on Node 20 a static
+// Probed through the namespace, never as a named import: before Node 22.15 a static
 // named import of an export a builtin does not have is a link-time error, and
 // the reader gets a SyntaxError instead of the sentence below.
 export function assertRunnableHere() {

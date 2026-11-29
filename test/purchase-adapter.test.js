@@ -41,7 +41,7 @@ const adapterHref = pathToFileURL(
 
 const fixture = (name) => pathToFileURL(path.join(here, '..', 'fixtures', 'purchase-adapter', name)).href;
 
-// Probed through the namespace, never as a named import: on Node 20 a static
+// Probed through the namespace, never as a named import: before Node 22.15 a static
 // named import of an export a builtin does not have is a link-time error, and
 // the reader gets a SyntaxError instead of the sentence in the skip.
 const runnable = typeof nodeModule.registerHooks === 'function';
