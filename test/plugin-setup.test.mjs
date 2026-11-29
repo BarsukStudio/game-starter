@@ -582,7 +582,18 @@ for (const [label, change] of [['an unpatched npm source', (app) => app.write(pu
 }
 
 test('the reviewed purchase bridge never delivers an unverified transaction and keeps iOS 15 Restore', () => {
-  const unverified = [...purchaseSource.matchAll(/case \.unverified\([^)]*\):([\s\S]*?)(?=\n\s*(?:case |\}))/g)].map((match) => match[1]);
+  // A branch is every line indented deeper than its `case`, nested blocks included.
+  const lines = purchaseSource.split('\n');
+  const indent = (line) => line.match(/^ */)[0].length;
+  const unverified = lines.flatMap((line, index) => {
+    if (!/^\s*case \.unverified\(/.test(line)) return [];
+    const body = [];
+    for (const next of lines.slice(index + 1)) {
+      if (next.trim() && indent(next) <= indent(line)) break;
+      body.push(next);
+    }
+    return [body.join('\n')];
+  });
   assert.ok(unverified.length >= 4);
   for (const body of unverified) assert.doesNotMatch(body, /emitTransactionUpdate|markEmittedToJs|\.finish\(\)|PaymentTransactionStatePurchased/);
   assert.match(purchaseSource, /case \.unverified\(let transaction, let error\):[\s\S]{0,400}call\.reject\("Transaction verification failed"\)\s*return/);
