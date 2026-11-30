@@ -197,8 +197,12 @@ existing blocks; never overwrite an entire native file with a snippet.
      run, so nothing may create that folder before it.
   3. From `ios/App`, run
      `ruby ../../node_modules/@barsuk/game-starter/tools/migrate-ios-spm.rb`
-     (Ruby gem `xcodeproj`; usage in its header) with `firebase-ios-sdk` at `diagnostics.iosSpmVersion` and
-     the game's `googleads-mobile-ios-mediation-*` adapters at exact tags. It
+     (Ruby gem `xcodeproj`; usage in its header) with `firebase-ios-sdk` at `diagnostics.iosSpmVersion`,
+     the game's `googleads-mobile-ios-mediation-*` adapters at exact tags, and
+     `https://github.com/webview-native-ui/engine` at
+     `ios.dependencies["@webview-native-ui/engine"]` without products: the
+     AdMob plugin requires the Engine with an open `from:` range, so a fresh
+     resolve takes the newest one that day (CocoaPods took the npm package). It
      links the local `CapApp-SPM` product and every package product to target
      `App`, sets `debug.xcconfig` on the project's Debug configuration, points
      the Crashlytics phase at

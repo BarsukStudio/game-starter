@@ -5,14 +5,20 @@
 # Run from the game's ios/App directory:
 #
 #   ruby migrate-ios-spm.rb --firebase <version>:<Product>[,<Product>...] \
-#     [--package <repositoryURL>@<version>:<Product>[,<Product>...]]...
+#     [--package <repositoryURL>@<version>[:<Product>[,<Product>...]]]...
 #
 #   ruby ../../node_modules/@barsuk/game-starter/tools/migrate-ios-spm.rb \
 #     --firebase 12.19.3:FirebaseCore \
-#     --package https://github.com/googleads/googleads-mobile-ios-mediation-meta@6.22.100:MetaAdapterTarget
+#     --package https://github.com/googleads/googleads-mobile-ios-mediation-meta@6.22.100:MetaAdapterTarget \
+#     --package https://github.com/webview-native-ui/engine@1.0.11
 #
 # Every version is pinned exactly. Firebase products are the ones AppDelegate
 # imports; the npm Firebase plugins bring their own through CapApp-SPM.
+# A --package without products only pins a package a plugin already links. The
+# Engine needs that, at ios.dependencies["@webview-native-ui/engine"] of the
+# starter's plugins manifest: the AdMob plugin requires it with an open `from:`
+# range, so a fresh resolve takes whatever is newest that day, where CocoaPods
+# took it from the npm package.
 #
 # Needs the Ruby gem `xcodeproj`. CocoaPods bundles it, so a Homebrew CocoaPods
 # install already has one, e.g.
@@ -20,7 +26,7 @@
 #
 # It wires, in one save:
 # - the local CapApp-SPM package, its product linked to target App;
-# - each remote package at its exact version, its products linked to App;
+# - each remote package at its exact version, its products (if any) linked to App;
 # - ../debug.xcconfig as the base of the project-level Debug configuration;
 # - the Crashlytics phase running `run` from SourcePackages instead of Pods;
 # - -ObjC in every OTHER_LDFLAGS of App: the mediation adapters are static
@@ -37,14 +43,14 @@ require 'xcodeproj'
 firebase = nil
 packages = []
 OptionParser.new do |parser|
-  parser.banner = 'Usage: ruby migrate-ios-spm.rb --firebase <version>:<Product>[,...] [--package <url>@<version>:<Product>[,...]]...'
+  parser.banner = 'Usage: ruby migrate-ios-spm.rb --firebase <version>:<Product>[,...] [--package <url>@<version>[:<Product>[,...]]]...'
   parser.on('--firebase SPEC') do |spec|
     match = spec.match(/\A([^:@]+):(.+)\z/) or abort "--firebase #{spec}: expected <version>:<Product>[,<Product>...]"
     firebase = ['https://github.com/firebase/firebase-ios-sdk', match[1], match[2].split(',')]
   end
   parser.on('--package SPEC') do |spec|
-    match = spec.match(/\A(https:\/\/.+)@([^@:]+):(.+)\z/) or abort "--package #{spec}: expected <repositoryURL>@<version>:<Product>[,<Product>...]"
-    packages << [match[1], match[2], match[3].split(',')]
+    match = spec.match(/\A(https:\/\/.+)@([^@:]+)(?::(.+))?\z/) or abort "--package #{spec}: expected <repositoryURL>@<version>[:<Product>[,<Product>...]]"
+    packages << [match[1], match[2], match[3].to_s.split(',')]
   end
 end.parse!
 abort '--firebase is required: the Crashlytics phase runs from firebase-ios-sdk' unless firebase
