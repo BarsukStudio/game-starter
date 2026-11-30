@@ -222,8 +222,8 @@ existing blocks; never overwrite an entire native file with a snippet.
   5. `cap sync ios` regenerates `CapApp-SPM/Package.swift`, so nothing is added
      there by hand. Resolve packages in Xcode and commit
      `App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`;
-     the verifier reads SDK versions from it and checks the package links and
-     `-ObjC`.
+     the verifier reads SDK versions from it and checks the package links,
+     `-ObjC` and the exact Engine reference in `App.xcodeproj`.
 
   Native initialization can reject while the Android parent view is unavailable;
   retain lifecycle recovery and the independent game/store startup.

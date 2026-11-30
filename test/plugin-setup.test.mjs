@@ -314,6 +314,9 @@ function spmFixture(t, { pins = {}, metaAdapter } = {}) {
   objects.frameworks = { isa: 'PBXFrameworksBuildPhase', files: ['capAppFile'] };
   objects.app.packageProductDependencies = ['capAppProduct'];
   objects.app.buildPhases = ['frameworks', ...objects.app.buildPhases];
+  // A version pin only: the AdMob plugin links the Engine's product itself.
+  objects.enginePackage = { isa: 'XCRemoteSwiftPackageReference', repositoryURL: 'https://github.com/webview-native-ui/engine',
+    requirement: { kind: 'exactVersion', version: manifest.ios.dependencies['@webview-native-ui/engine'] } };
   if (metaAdapter) {
     objects.metaPackage = { isa: 'XCRemoteSwiftPackageReference', repositoryURL: 'https://github.com/googleads/googleads-mobile-ios-mediation-meta',
       requirement: { kind: 'exactVersion', version: metaAdapter } };
@@ -359,6 +362,35 @@ test('a Swift Package Manager project rejects the CocoaPods Crashlytics path', (
   app.objects.crashlytics.shellScript = '"${PODS_ROOT}/FirebaseCrashlytics/run"';
   app.save();
   assert.ok(app.verify().errors.some((error) => error.includes('must run FirebaseCrashlytics/run')));
+});
+
+// The committed Package.resolved alone would pass until a clean resolve took the
+// newest Engine the AdMob plugin's open range allows.
+const engineError = 'WebViewNativeUIEngine must be pinned exactly';
+test('a Swift Package Manager project pins the Engine exactly in App.xcodeproj', (t) => {
+  const engineVersion = manifest.ios.dependencies['@webview-native-ui/engine'];
+  const accepted = spmFixture(t);
+  accepted.objects.enginePackage.repositoryURL = 'https://github.com/WebView-Native-UI/engine.git';
+  accepted.save();
+  assert.deepEqual(accepted.verify().errors, []);
+  for (const mutate of [
+    (objects) => { delete objects.enginePackage; },
+    (objects) => { objects.enginePackage.requirement = { kind: 'upToNextMajorVersion', minimumVersion: engineVersion }; },
+    (objects) => { objects.enginePackage.requirement = { kind: 'exactVersion', version: '1.1.0' }; },
+    (objects) => { objects.enginePackage.repositoryURL = 'https://github.com/someone-else/engine'; },
+  ]) {
+    const app = spmFixture(t);
+    mutate(app.objects);
+    app.save();
+    const errors = app.verify().errors;
+    assert.ok(errors.some((error) => error.includes(engineError)), errors.join('\n'));
+  }
+});
+
+test('a CocoaPods project needs no Engine package reference', (t) => {
+  const app = fixture(t);
+  assert.ok(!Object.values(app.project.objects).some((object) => object.isa === 'XCRemoteSwiftPackageReference'));
+  assert.deepEqual(app.verify().errors, []);
 });
 
 // CocoaPods injected -ObjC through its xcconfig; under SwiftPM the static

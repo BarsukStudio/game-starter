@@ -571,6 +571,16 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
     if (spm) {
       check(linksProduct('CapApp-SPM', (pkg) => pkg?.isa === 'XCLocalSwiftPackageReference' && pkg.relativePath === 'CapApp-SPM'),
         "iOS: link the CapApp-SPM package product to target 'App' (Frameworks).");
+      if (!cas) {
+        // The AdMob plugin requires the Engine with an open `from:` range. A committed
+        // Package.resolved keeps the pin only until the next clean resolve; the
+        // exact reference in App.xcodeproj is what holds it.
+        const engineVersion = manifest.ios.dependencies['@webview-native-ui/engine'];
+        const engine = Object.values(objects).find((object) => object.isa === 'XCRemoteSwiftPackageReference'
+          && String(object.repositoryURL ?? '').toLowerCase().replace(/\.git$/, '') === 'https://github.com/webview-native-ui/engine');
+        check(engine?.requirement?.kind === 'exactVersion' && engine.requirement.version === engineVersion,
+          `iOS: WebViewNativeUIEngine must be pinned exactly (${engineVersion}) as a package reference in App.xcodeproj under Swift Package Manager; the AdMob plugin's open range resolves to the newest tag otherwise.`);
+      }
     }
     const projectConfigs = objects[projectObject?.buildConfigurationList]?.buildConfigurations ?? [];
     const appConfigs = objects[app?.buildConfigurationList]?.buildConfigurations ?? [];
