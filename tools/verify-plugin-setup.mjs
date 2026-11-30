@@ -580,24 +580,31 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
       const parent = projectConfigs.map((key) => objects[key]).find((entry) => entry.name === config?.name);
       return { ...parent?.buildSettings, ...config?.buildSettings };
     });
-    // Xcode autolinks SwiftUICore, which exists only on iOS 18+. Supported older
-    // systems abort at launch unless the App weak-links it; migrations drop it.
     // A conditional setting replaces the plain one wherever its condition holds.
     // The setting every device build falls back to — `[arch=*]`, written by
     // Xcode's per-arch editor, else the plain key — must exist and carry the
-    // flag, and so must every other variant except a simulator-only one.
-    const weakSwiftUICore = (config) => {
-      const weak = (key) => {
-        const flags = Array.isArray(config[key]) ? config[key] : String(config[key]).split(/\s+/);
-        return flags.some((flag, index) => flag === '-weak_framework' && flags[index + 1] === 'SwiftUICore');
-      };
+    // flag, and so must every other variant (a simulator-only one only when
+    // `simulator` is set).
+    const linksWith = (config, carries, { simulator }) => {
       const fallback = 'OTHER_LDFLAGS[arch=*]' in config ? 'OTHER_LDFLAGS[arch=*]' : 'OTHER_LDFLAGS';
       return fallback in config && Object.keys(config)
-        .filter((key) => /^OTHER_LDFLAGS(\[.*\])?$/.test(key) && !key.includes('sdk=iphonesimulator'))
-        .every(weak);
+        .filter((key) => /^OTHER_LDFLAGS(\[.*\])?$/.test(key) && (simulator || !key.includes('sdk=iphonesimulator')))
+        .every((key) => carries(Array.isArray(config[key]) ? config[key] : String(config[key]).split(/\s+/)));
     };
-    check(settings.length > 0 && settings.every(weakSwiftUICore),
+    // Xcode autolinks SwiftUICore, which exists only on iOS 18+. Supported older
+    // systems abort at launch unless the App weak-links it; migrations drop it.
+    const weakSwiftUICore = (flags) => flags.some((flag, index) => flag === '-weak_framework' && flags[index + 1] === 'SwiftUICore');
+    check(settings.length > 0 && settings.every((config) => linksWith(config, weakSwiftUICore, { simulator: false })),
       `iOS: every App configuration must weak-link SwiftUICore (OTHER_LDFLAGS -weak_framework SwiftUICore) for iOS ${manifest.ios.deploymentTarget}-17.`);
+    // The mediation adapters are static archives of Objective-C classes that
+    // nothing references by name, and neither they nor the Google Mobile Ads and
+    // AppLovin packages pass -ObjC. CocoaPods injected it through its xcconfig;
+    // under SwiftPM the App must, or the linker drops the classes and the networks
+    // silently stop serving. Simulator builds run mediation too.
+    if (spm) {
+      check(settings.length > 0 && settings.every((config) => linksWith(config, (flags) => flags.includes('-ObjC'), { simulator: true })),
+        'iOS: every App configuration must pass -ObjC (OTHER_LDFLAGS) under Swift Package Manager; the mediation adapters are static Objective-C archives.');
+    }
     const phases = (app?.buildPhases ?? []).map((id) => objects[id]);
     if (consent) {
       const included = (kind, name) => phases.some((phase) => phase?.isa === kind && phase.files?.some((id) => {

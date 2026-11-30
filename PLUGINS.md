@@ -186,22 +186,41 @@ existing blocks; never overwrite an entire native file with a snippet.
   Revenue remains divided by 1,000,000; do not compensate iOS values a second time.
 
 - Swift Package Manager instead of CocoaPods (CocoaPods trunk takes no new
-  versions from 2026-12-02). `npx cap spm-migration-assistant` removes the Pods
-  and creates `ios/App/CapApp-SPM` and `ios/debug.xcconfig`; then, in
-  `App.xcodeproj`: link the local `CapApp-SPM` product to target `App`, set
-  `debug.xcconfig` on the Debug configuration, add the game's mediation adapters
-  (`googleads-mobile-ios-mediation-*`, exact tags) and `firebase-ios-sdk` at
-  `diagnostics.iosSpmVersion` (exact) with the products `AppDelegate` imports,
-  and point the Crashlytics phase at
-  `"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run"`.
-  `cap sync ios` regenerates `CapApp-SPM/Package.swift`, so nothing is added there
-  by hand. When two plugins share a folder name (`@capacitor/app` and
-  `@capacitor-firebase/app`), set
-  `experimental.ios.spm.packageOptions["@capacitor-firebase/app"].symlink` in
-  `capacitor.config.json` and ignore `CapApp-SPM/symlinks`. Commit
-  `App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`; the
-  verifier reads SDK versions from it and checks the package links. CAS games stay
-  on CocoaPods.
+  versions from 2026-12-02). CAS games stay on CocoaPods. In order:
+  1. In `capacitor.config.json` set
+     `experimental.ios.spm.packageOptions["@capacitor-firebase/app"].symlink`:
+     SwiftPM names a local package by its folder, and `@capacitor/app` and
+     `@capacitor-firebase/app` would both be `app`.
+  2. `npx cap spm-migration-assistant` removes the Pods and creates
+     `ios/App/CapApp-SPM` and `ios/debug.xcconfig`. Capacitor takes any project
+     with a `CapApp-SPM` folder for SwiftPM and the assistant then refuses to
+     run, so nothing may create that folder before it.
+  3. From `ios/App`, run
+     `ruby ../../node_modules/@barsuk/game-starter/tools/migrate-ios-spm.rb`
+     (Ruby gem `xcodeproj`; usage in its header) with `firebase-ios-sdk` at `diagnostics.iosSpmVersion` and
+     the game's `googleads-mobile-ios-mediation-*` adapters at exact tags. It
+     links the local `CapApp-SPM` product and every package product to target
+     `App`, sets `debug.xcconfig` on the project's Debug configuration, points
+     the Crashlytics phase at
+     `"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run"`,
+     adds `-ObjC` to every App `OTHER_LDFLAGS` (the adapters are static
+     Objective-C archives, no Google package passes the flag, and the CocoaPods
+     xcconfig that did is gone; without it the networks silently stop serving),
+     and raises the project-level `IPHONEOS_DEPLOYMENT_TARGET` to App's
+     (`cap sync ios` writes CapApp-SPM's platform from the first value in
+     `project.pbxproj`). Firebase products are the ones `AppDelegate` imports:
+     a game importing only `FirebaseCore` links only `FirebaseCore`; the
+     Analytics plugin brings Analytics itself.
+  4. Add `/symlinks` to `ios/App/CapApp-SPM/.gitignore` and call
+     `barsuk-link-spm-plugins` first in the game's `postinstall`: `cap sync ios`
+     writes absolute links there, and a fresh clone opened before a sync has
+     none; the tool does nothing without `CapApp-SPM/Package.swift`.
+  5. `cap sync ios` regenerates `CapApp-SPM/Package.swift`, so nothing is added
+     there by hand. Resolve packages in Xcode and commit
+     `App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`;
+     the verifier reads SDK versions from it and checks the package links and
+     `-ObjC`.
+
   Native initialization can reject while the Android parent view is unavailable;
   retain lifecycle recovery and the independent game/store startup.
 

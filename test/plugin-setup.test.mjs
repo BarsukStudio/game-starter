@@ -361,6 +361,38 @@ test('a Swift Package Manager project rejects the CocoaPods Crashlytics path', (
   assert.ok(app.verify().errors.some((error) => error.includes('must run FirebaseCrashlytics/run')));
 });
 
+// CocoaPods injected -ObjC through its xcconfig; under SwiftPM the static
+// mediation adapters keep their classes only when App passes it itself.
+const objcError = 'every App configuration must pass -ObjC';
+test('a Swift Package Manager project needs -ObjC in every App configuration, conditional variants included', (t) => {
+  const app = spmFixture(t);
+  app.objects.appDebug.buildSettings.OTHER_LDFLAGS = '$(inherited) -ObjC -weak_framework SwiftUICore';
+  app.save();
+  assert.deepEqual(app.verify().errors, []);
+  for (const mutate of [
+    (objects) => {
+      objects.configs.buildConfigurations.push('appRelease');
+      objects.appRelease = { name: 'Release', buildSettings: { PRODUCT_BUNDLE_IDENTIFIER: 'test.example', DEBUG_INFORMATION_FORMAT: 'dwarf-with-dsym',
+        OTHER_LDFLAGS: ['$(inherited)', '-weak_framework', 'SwiftUICore'] } };
+    },
+    (objects) => { objects.appDebug.buildSettings['OTHER_LDFLAGS[sdk=iphoneos*]'] = ['$(inherited)', '-weak_framework', 'SwiftUICore']; },
+    (objects) => { objects.appDebug.buildSettings['OTHER_LDFLAGS[sdk=iphonesimulator*]'] = ['$(inherited)', '-weak_framework', 'SwiftUICore']; },
+  ]) {
+    const broken = spmFixture(t);
+    mutate(broken.objects);
+    broken.save();
+    const errors = broken.verify().errors;
+    assert.ok(errors.some((error) => error.includes(objcError)), errors.join('\n'));
+  }
+});
+
+test('a CocoaPods project does not need -ObjC in App, its xcconfig passes it', (t) => {
+  const app = fixture(t);
+  app.project.objects.appDebug.buildSettings.OTHER_LDFLAGS = ['$(inherited)', '-weak_framework', 'SwiftUICore'];
+  app.write('ios/App/App.xcodeproj/project.pbxproj', app.project);
+  assert.deepEqual(app.verify().errors, []);
+});
+
 test('Meta App Events on Swift Package Manager needs its own reviewed pin', (t) => {
   // Neither the pod's version in the lock nor an absent pin may stand in for the reviewed one.
   for (const pins of [{ 'facebook-ios-sdk': manifest.metaAppEvents.iosSdkVersion }, {}]) {
