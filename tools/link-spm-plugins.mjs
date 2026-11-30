@@ -10,11 +10,18 @@
 // Nothing happens without CapApp-SPM/Package.swift: Capacitor treats the mere
 // CapApp-SPM folder as SwiftPM, and `cap spm-migration-assistant` refuses to run
 // once it exists, so a CocoaPods game must not get one from an install.
+//
+// A game may keep its config in capacitor.config.ts, which Capacitor prefers over
+// the JSON file. Node imports it directly (type stripping, Node 22.18 or newer),
+// so the option keeps one owner instead of being repeated in `postinstall`.
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 if (fs.existsSync('ios/App/CapApp-SPM/Package.swift')) {
-  const config = JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8'));
+  const config = fs.existsSync('capacitor.config.ts')
+    ? (await import(pathToFileURL(path.resolve('capacitor.config.ts')).href)).default
+    : JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8'));
   const options = config.experimental?.ios?.spm?.packageOptions ?? {};
   // Capacitor's own folder name for a plugin: @scope/name-part -> ScopeNamePart.
   const folderName = (id) => {

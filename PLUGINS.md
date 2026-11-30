@@ -218,7 +218,9 @@ existing blocks; never overwrite an entire native file with a snippet.
   4. Add `/symlinks` to `ios/App/CapApp-SPM/.gitignore` and call
      `barsuk-link-spm-plugins` first in the game's `postinstall`: `cap sync ios`
      writes absolute links there, and a fresh clone opened before a sync has
-     none; the tool does nothing without `CapApp-SPM/Package.swift`.
+     none; the tool does nothing without `CapApp-SPM/Package.swift`. It reads
+     `capacitor.config.ts` when the game has one (Node 22.18 or newer),
+     otherwise `capacitor.config.json`.
   5. `cap sync ios` regenerates `CapApp-SPM/Package.swift`, so nothing is added
      there by hand. Resolve packages in Xcode and commit
      `App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`;
