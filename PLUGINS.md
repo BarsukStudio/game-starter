@@ -74,29 +74,42 @@ existing blocks; never overwrite an entire native file with a snippet.
 ## 2. Native advertising and purchases
 
 - The purchase baseline is the reviewed local archive
-  `template/vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.2.tgz` (npm
-  13.20.0 with two iOS bridge changes; `localArchives` holds its integrity, and
+  `template/vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.3.tgz` (npm
+  13.20.0 with three iOS bridge changes; `localArchives` holds its integrity, and
   `export-template` copies it into the seed's `vendor/`). On iOS 15, where StoreKit 2
   supports purchases/Restore but `AppTransaction` requires iOS 16, `refreshReceipts`
   supplies application metadata instead of rejecting, so Restore does not fail. A
   StoreKit transaction that failed verification is never delivered: the JS layer
   has no receipt validator and would grant it, so the update observer only logs it
   and `purchase()` rejects (nothing is marked, emitted or finished, so a later
-  verified delivery still goes through). The stock npm `13.20.0` pin stays in
+  verified delivery still goes through). While `purchase()` waits for StoreKit,
+  the `Transaction.updates` observer holds back results for that product and
+  `purchase()` replays them once it has emitted its own result, so one purchase
+  reaches JS as one `Purchased` (see below). The stock npm `13.20.0` pin stays in
   `acceptedPins` for a game that patches the installed source itself (Gym). Either
   way, `barsuk-verify-plugins` on iOS requires `PurchasePlugin.swift` to hash to
   `ios.purchasePluginSourceSha256`. Changes require iOS 15 and iOS 16+ sandbox
   purchase and Restore QA.
-  Known defect, open (same code in stock npm 13.20.0; seen in an automated run on
-  an iPhone 6s, iOS 15.8.5, Sandbox, 2026-12-01): the `purchase()` success path
-  ignores the result of `markEmittedToJs` and emits `Purchased` again when the
-  `Transaction.updates` observer already delivered that transaction. The game
-  has delivered and finished it by then, so the plugin's JS model falls back to
-  `approved`, and the next Buy tap for that product opens no sheet: the plugin
-  answers with the same transaction id. Nothing is granted twice (the delivery
-  journal knows the id); the tap after that, or the next launch, clears it. It
-  is a race: Miner, Zoom, Energy and Life hit it, two Eat&Run purchases and one
-  in Bakery did not.
+  Duplicate `Purchased`, fixed in this archive (stock npm 13.20.0 still has it;
+  seen in an automated run on an iPhone 6s, iOS 15.8.5, Sandbox, 2026-12-01):
+  when the `Transaction.updates` observer delivered a purchase before
+  `product.purchase()` returned, the game delivered and finished it, and the
+  `purchase()` success path then emitted `Purchased` again for the same id. The
+  plugin's JS model fell back to `approved` while StoreKit still treated the
+  transaction as unfinished, so the next Buy tap for that product opened no sheet
+  and returned the same transaction id. Nothing was granted twice (the delivery
+  journal knows the id). It was a race: Miner, Zoom, Energy and Life hit it, two
+  Eat&Run purchases and one in Bakery did not. The archive now holds observer
+  results for a product while a `purchase()` for it is in flight (a per-product
+  count, so overlapping purchases keep the hold until the last returns) and
+  replays them through the observer path after `purchase()` handled its own
+  result, on every exit; the existing emitted-id check drops the transaction
+  `purchase()` already emitted. `test/purchase-bridge-race.test.mjs` runs both
+  paths against fake StoreKit types. In an automated pilot on the same phone
+  (Miner, Sandbox, 2026-12-01) eight purchases made back to back each opened a
+  sheet, got a new transaction id and were finished at once, with one
+  `Purchased` per id; before the change every Miner purchase had hit the race.
+  iOS 16+ has not been run.
 - Put the game's ad units, provider policy, store links and product catalogue in
   its platform config. Register the real products in each store separately.
 - Android AdMob needs the game's AdMob application ID in the application manifest:

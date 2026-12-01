@@ -617,7 +617,7 @@ test('the npm purchase package is accepted when a game patches it to the reviewe
 });
 
 test('the superseded purchase archive is rejected', (t) => {
-  const purchasePin = manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].replace('barsuk.2', 'barsuk.1');
+  const purchasePin = manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].replace('barsuk.3', 'barsuk.2');
   const errors = fixture(t, { purchasePin }).verify().errors;
   assert.ok(errors.some(error => error.includes('capacitor-plugin-cdv-purchase: dependencies must pin')));
 });
