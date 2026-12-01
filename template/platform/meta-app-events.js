@@ -1,4 +1,5 @@
 import { FacebookAnalytics } from '@capgo/capacitor-facebook-analytics';
+import { readIosTrackingStatus } from './ads/native-admob.js';
 import { readConsentSignals, hasMetaConsent } from './consent-signals.js';
 import { isNative, nativePlatform } from './env.js';
 
@@ -16,6 +17,15 @@ import { isNative, nativePlatform } from './env.js';
 // consent flow checks again. Once started, the SDK runs until the process ends,
 // so a withdrawn choice takes effect on the next launch. Nothing here throws or
 // waits on the network, and nothing blocks ads or gameplay.
+//
+// On iOS the SDK reads the tracking answer from ATT itself only from iOS 17;
+// below that it uses the value the app set, or else a server default, which can
+// leave an allowed player at "disallowed" and drop events. So the module passes
+// the answer the player gave, before the SDK starts, because the first install
+// ping goes out from that start. Before initialization the value lives in memory
+// only, which is enough because it is set on every launch. On iOS 17+ the
+// plugin's setters do nothing. An undecided or unreadable answer sets nothing and
+// leaves the SDK's own fallback.
 let started = false;
 let pending = null;
 
@@ -28,6 +38,7 @@ export function startMetaAppEvents() {
 async function start() {
   try {
     if (!hasMetaConsent(await readConsentSignals())) return false;
+    if (nativePlatform === 'ios') await passIosTrackingStatus();
     await FacebookAnalytics.initAppEvents();
     started = true;
     // With automatic logging off, facebook-core drops its own launch event (the
@@ -38,4 +49,15 @@ async function start() {
     console.warn('Meta App Events start failed', error);
   }
   return started;
+}
+
+// A failed sync must not keep the SDK off: it would only lose the answer.
+async function passIosTrackingStatus() {
+  try {
+    const status = await readIosTrackingStatus();
+    if (status === 'authorized') await FacebookAnalytics.enableAdvertiserTracking();
+    else if (status === 'denied' || status === 'restricted') await FacebookAnalytics.disableAdvertiserTracking();
+  } catch (error) {
+    console.warn('Meta App Events tracking status sync failed', error);
+  }
 }

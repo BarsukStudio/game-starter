@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-// Executes the template module; only the Meta plugin, the stored UMP choices
-// and the environment are replaced. The consent policy is the real one.
+// Executes the template module; only the Meta plugin, the stored UMP choices,
+// the ATT answer and the environment are replaced. The consent policy is the
+// real one.
 const source = fs.readFileSync(new URL('../template/platform/meta-app-events.js', import.meta.url), 'utf8');
 const signalsSource = fs.readFileSync(new URL('../template/platform/consent-signals.js', import.meta.url), 'utf8');
 const policy = signalsSource.slice(signalsSource.indexOf('export function hasYandexConsent'));
 let serial = 0;
 
 async function fixture({ native = true, platform = 'android', signals = [{ gdprApplies: false }], init = () => Promise.resolve(),
-  activate = () => Promise.resolve() } = {}) {
+  activate = () => Promise.resolve(), tracking = () => Promise.resolve(''), enable = () => Promise.resolve(),
+  disable = () => Promise.resolve() } = {}) {
   const key = `__metaFixture${++serial}`;
   const calls = [];
   const reads = [...signals];
@@ -18,12 +20,16 @@ async function fixture({ native = true, platform = 'android', signals = [{ gdprA
     plugin: {
       initAppEvents() { calls.push('init'); return init(); },
       logEvent({ event }) { calls.push(event); return activate(); },
+      enableAdvertiserTracking() { calls.push('enable'); return enable(); },
+      disableAdvertiserTracking() { calls.push('disable'); return disable(); },
     },
+    tracking() { calls.push('tracking'); return tracking(); },
     read() { calls.push('read'); const next = reads.length > 1 ? reads.shift() : reads[0]; return next instanceof Error ? Promise.reject(next) : Promise.resolve(next); },
   };
   const consent = 'data:text/javascript,' + encodeURIComponent(`export const readConsentSignals = () => globalThis.${key}.read();\n${policy}`);
   const module = await import('data:text/javascript,' + encodeURIComponent(source
     .replace("import { FacebookAnalytics } from '@capgo/capacitor-facebook-analytics';", `const FacebookAnalytics = globalThis.${key}.plugin;`)
+    .replace("import { readIosTrackingStatus } from './ads/native-admob.js';", `const readIosTrackingStatus = () => globalThis.${key}.tracking();`)
     .replace("import { readConsentSignals, hasMetaConsent } from './consent-signals.js';", `import { readConsentSignals, hasMetaConsent } from ${JSON.stringify(consent)};`)
     .replace("import { isNative, nativePlatform } from './env.js';", `const isNative = ${native}; const nativePlatform = '${platform}';`)));
   return { ...module, calls };
@@ -90,7 +96,53 @@ test('signal and SDK failures are contained and retried by the next call', async
 test('iOS starts without a second launch event: FBSDKCoreKit logs its own', async () => {
   const meta = await fixture({ platform: 'ios' });
   assert.equal(await meta.startMetaAppEvents(), true);
-  assert.deepEqual(meta.calls, ['read', 'init']);
+  assert.deepEqual(meta.calls, ['read', 'tracking', 'init']);
+});
+
+// Below iOS 17 FBSDKCoreKit takes the tracking answer only from the app
+// (Settings.advertisingTrackingStatus without domain handling), and the install
+// ping goes out from initialization, so the answer has to be set before it.
+for (const [status, setter] of [['authorized', 'enable'], ['denied', 'disable'], ['restricted', 'disable']]) {
+  test(`iOS passes an ATT answer of ${status} to the SDK before it starts`, async () => {
+    const meta = await fixture({ platform: 'ios', tracking: () => Promise.resolve(status) });
+    assert.equal(await meta.startMetaAppEvents(), true);
+    assert.deepEqual(meta.calls, ['read', 'tracking', setter, 'init']);
+  });
+}
+
+for (const status of ['notDetermined', '']) {
+  test(`iOS leaves the SDK's fallback alone for an ATT answer of ${JSON.stringify(status)}`, async () => {
+    const meta = await fixture({ platform: 'ios', tracking: () => Promise.resolve(status) });
+    assert.equal(await meta.startMetaAppEvents(), true);
+    assert.deepEqual(meta.calls, ['read', 'tracking', 'init']);
+  });
+}
+
+test('a refused consent reads no ATT answer on iOS', async () => {
+  const meta = await fixture({ platform: 'ios', signals: [{}], tracking: () => Promise.resolve('authorized') });
+  assert.equal(await meta.startMetaAppEvents(), false);
+  assert.deepEqual(meta.calls, ['read']);
+});
+
+for (const [name, options, setter] of [
+  ['a rejected tracking setter', { tracking: () => Promise.resolve('authorized'), enable: () => Promise.reject(Error('setter')) }, 'enable'],
+  ['a rejected disabling setter', { tracking: () => Promise.resolve('denied'), disable: () => Promise.reject(Error('setter')) }, 'disable'],
+]) test(`${name} does not keep the SDK off`, async () => {
+  const meta = await fixture({ platform: 'ios', ...options });
+  assert.equal(await meta.startMetaAppEvents(), true);
+  assert.deepEqual(meta.calls, ['read', 'tracking', setter, 'init']);
+});
+
+test('a failed ATT read does not keep the SDK off', async () => {
+  const meta = await fixture({ platform: 'ios', tracking: () => Promise.reject(Error('att')) });
+  assert.equal(await meta.startMetaAppEvents(), true);
+  assert.deepEqual(meta.calls, ['read', 'tracking', 'init']);
+});
+
+test('Android neither reads the ATT answer nor sets it', async () => {
+  const meta = await fixture({ tracking: () => Promise.resolve('authorized') });
+  assert.equal(await meta.startMetaAppEvents(), true);
+  assert.deepEqual(meta.calls, ['read', 'init', 'fb_mobile_activate_app']);
 });
 
 test('a failed Android launch event leaves the started SDK alone', async () => {

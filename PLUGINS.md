@@ -430,6 +430,10 @@ After installing `metaAppEvents.dependencies`, copy unchanged:
 | `template/platform/meta-app-events.js` | `src/js/platform/meta-app-events.js` |
 | `template/platform/consent-signals.js` | `src/js/platform/consent-signals.js` |
 
+The module also imports `readIosTrackingStatus` from the game's
+`src/js/platform/ads/native-admob.js`; a game whose adapter predates that export
+merges it from the template.
+
 Add the native ConsentSignals plugin as described in
 [Local startup and native consent](#local-startup-and-native-consent). In
 `bridge.js`, import `startMetaAppEvents` and call it without awaiting right
@@ -474,6 +478,13 @@ Add to `Info.plist`: `FacebookAppID`, `FacebookClientToken`,
 itself. `cap sync ios` resolves FBSDKCoreKit to `metaAppEvents.iosSdkVersion`.
 Meta's SKAdNetwork identifiers belong in `SKAdNetworkItems`; the AdMob list
 usually carries them already.
+
+Below iOS 17 FBSDKCoreKit does not read the App Tracking Transparency answer
+itself: it uses the value the app set or a server default, which can drop events
+from a player who allowed tracking. So before starting the SDK the module reads
+the answer through the AdMob plugin and passes `authorized`, `denied` or
+`restricted` to it; on iOS 17+ the SDK reads ATT itself and the setters do
+nothing.
 
 ### Acceptance
 

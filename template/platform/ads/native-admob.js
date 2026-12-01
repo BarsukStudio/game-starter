@@ -489,3 +489,10 @@ export async function requestIosTrackingAuthorization() {
     console.warn('AdMob tracking authorization flow skipped', error);
   }
 }
+
+// The same plugin is the app's only reader of the ATT answer; other SDKs that
+// do not read it themselves get it from here. Empty off iOS or when unreadable.
+export async function readIosTrackingStatus() {
+  if (getNativeKey() !== 'ios') return '';
+  try { return (await AdMob.trackingAuthorizationStatus()).status; } catch { return ''; }
+}
