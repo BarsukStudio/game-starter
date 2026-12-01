@@ -87,6 +87,16 @@ existing blocks; never overwrite an entire native file with a snippet.
   way, `barsuk-verify-plugins` on iOS requires `PurchasePlugin.swift` to hash to
   `ios.purchasePluginSourceSha256`. Changes require iOS 15 and iOS 16+ sandbox
   purchase and Restore QA.
+  Known defect, open (same code in stock npm 13.20.0; seen in an automated run on
+  an iPhone 6s, iOS 15.8.5, Sandbox, 2026-12-01): the `purchase()` success path
+  ignores the result of `markEmittedToJs` and emits `Purchased` again when the
+  `Transaction.updates` observer already delivered that transaction. The game
+  has delivered and finished it by then, so the plugin's JS model falls back to
+  `approved`, and the next Buy tap for that product opens no sheet: the plugin
+  answers with the same transaction id. Nothing is granted twice (the delivery
+  journal knows the id); the tap after that, or the next launch, clears it. It
+  is a race: Miner, Zoom, Energy and Life hit it, two Eat&Run purchases and one
+  in Bakery did not.
 - Put the game's ad units, provider policy, store links and product catalogue in
   its platform config. Register the real products in each store separately.
 - Android AdMob needs the game's AdMob application ID in the application manifest:
