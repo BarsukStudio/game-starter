@@ -469,6 +469,19 @@ ships inside the app; it is not a server secret. Keep the plugin's default SDK
 adds `ACCESS_ADSERVICES_CUSTOM_AUDIENCE` to the merged manifest; review the
 game's data-safety declaration before release.
 
+Known first-launch noise: the plugin calls `sdkInitialize` while the manifest
+flag keeps the SDK "not fully initialized" and flips the flag only in the
+initialization callback, so the SDK's own startup requests (app settings,
+gatekeepers) fail once with `GraphRequest can't be used when Facebook SDK isn't
+fully initialized`. The callback then stores the flag, so `activateApp`, the
+install ping and the launch event run on a fully initialized SDK, and later
+launches read the stored flag and log nothing (facebook-core 19.0.1
+`FacebookSdk.sdkInitialize`, `UserSettingsManager`; seen once in Gym's Moto run
+of 2026-12-02). Calling `FacebookSdk.setAutoInitEnabled(true)` before
+`sdkInitialize` in the plugin would remove it. The warnings about
+`AdvertiserIDCollectionEnabled` (unset means collection is on) and package
+visibility (only needed to open Facebook's own apps) are expected.
+
 ### iOS
 
 Add to `Info.plist`: `FacebookAppID`, `FacebookClientToken`,
