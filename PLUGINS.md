@@ -479,12 +479,15 @@ itself. `cap sync ios` resolves FBSDKCoreKit to `metaAppEvents.iosSdkVersion`.
 Meta's SKAdNetwork identifiers belong in `SKAdNetworkItems`; the AdMob list
 usually carries them already.
 
-Below iOS 17 FBSDKCoreKit does not read the App Tracking Transparency answer
-itself: it uses the value the app set or a server default, which can drop events
-from a player who allowed tracking. So before starting the SDK the module reads
-the answer through the AdMob plugin and passes `authorized`, `denied` or
-`restricted` to it; on iOS 17+ the SDK reads ATT itself and the setters do
-nothing.
+Below iOS 17 FBSDKCoreKit reads the App Tracking Transparency answer itself
+only when Meta's server configuration turns that on for earlier versions;
+otherwise it uses the value the app set or a server default, which can drop
+events from a player who allowed tracking. So before starting the SDK the module
+reads the answer through the AdMob plugin and passes `authorized`, `denied` or
+`restricted` to it; where the SDK reads ATT itself (always on iOS 17+) the
+setters do nothing. After a `denied` or `restricted` answer the SDK may drop App
+Events, the install ping included, depending on Meta's configuration: check that
+case by the setter call, not by delivery.
 
 ### Acceptance
 
