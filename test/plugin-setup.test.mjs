@@ -10,10 +10,13 @@ import { verifyPluginSetup } from '../tools/verify-plugin-setup.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(new URL('../template/plugins-manifest.json', import.meta.url), 'utf8'));
 
-// The reviewed purchase bridge, as the starter's archive ships it.
+// The reviewed purchase bridges, as the starter's archive ships them.
 const purchaseArchive = new URL(`../template/${manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].slice(5)}`, import.meta.url);
-const purchaseSource = spawnSync('tar', ['-xzOf', fileURLToPath(purchaseArchive), 'package/ios/Sources/PurchasePlugin/PurchasePlugin.swift'], { encoding: 'utf8' }).stdout;
+const fromPurchaseArchive = (file) => spawnSync('tar', ['-xzOf', fileURLToPath(purchaseArchive), `package/${file}`], { encoding: 'utf8' }).stdout;
 const purchaseSourcePath = 'node_modules/capacitor-plugin-cdv-purchase/ios/Sources/PurchasePlugin/PurchasePlugin.swift';
+const purchaseSource = fromPurchaseArchive('ios/Sources/PurchasePlugin/PurchasePlugin.swift');
+const purchaseJavaPath = 'node_modules/capacitor-plugin-cdv-purchase/android/src/main/java/cc/fovea/iap/PurchasePlugin.java';
+const purchaseJava = fromPurchaseArchive('android/src/main/java/cc/fovea/iap/PurchasePlugin.java');
 
 const externalLinksPlugin = fs.readFileSync(new URL('../template/native/android/ExternalLinksPlugin.java', import.meta.url), 'utf8')
   .replace('YOUR_APPLICATION_PACKAGE', 'test.example');
@@ -41,6 +44,7 @@ function fixture(t, { diagnostics = true, purchasePin } = {}) {
     write(`node_modules/${name}/package.json`, { name, version });
   }
   write(purchaseSourcePath, purchaseSource);
+  write(purchaseJavaPath, purchaseJava);
   write('package.json', pkg);
   write('package-lock.json', { packages: entries });
   write('node_modules/.package-lock.json', { packages: entries });
@@ -610,17 +614,14 @@ test('weak SwiftUICore linking may be a string, the all-architecture setting, or
   }
 });
 
-test('the npm purchase package is accepted when a game patches it to the reviewed source', (t) => {
-  const purchasePin = manifest.acceptedPins['capacitor-plugin-cdv-purchase'][0];
-  assert.equal(purchasePin, '13.20.0');
-  assert.deepEqual(fixture(t, { purchasePin }).verify().errors, []);
-});
-
-test('the superseded purchase archive is rejected', (t) => {
-  const purchasePin = manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].replace('barsuk.3', 'barsuk.2');
-  const errors = fixture(t, { purchasePin }).verify().errors;
-  assert.ok(errors.some(error => error.includes('capacitor-plugin-cdv-purchase: dependencies must pin')));
-});
+// Only the starter's archive is accepted: the stock npm package carries neither
+// reviewed bridge, and a game patching node_modules itself is no longer a path.
+for (const purchasePin of ['13.20.0', manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].replace('barsuk.4', 'barsuk.3')]) {
+  test(`the purchase pin ${purchasePin} is rejected`, (t) => {
+    const errors = fixture(t, { purchasePin }).verify().errors;
+    assert.ok(errors.some(error => error.includes('capacitor-plugin-cdv-purchase: dependencies must pin')));
+  });
+}
 
 for (const mismatch of ['integrity', 'version']) {
   test(`the reviewed purchase archive rejects changed ${mismatch}`, (t) => {
@@ -638,10 +639,24 @@ for (const mismatch of ['integrity', 'version']) {
 const purchaseSourceError = 'iOS: capacitor-plugin-cdv-purchase PurchasePlugin.swift must be the reviewed source';
 for (const [label, change] of [['an unpatched npm source', (app) => app.write(purchaseSourcePath, purchaseSource.replace('call.reject("Transaction verification failed")\n                        return', ''))],
   ['a missing source', (app) => app.remove(purchaseSourcePath)]]) {
-  test(`iOS rejects ${label} of the purchase bridge, whatever the pin`, (t) => {
-    const app = fixture(t, { purchasePin: '13.20.0' }); change(app);
+  test(`iOS rejects ${label} of the purchase bridge under the reviewed pin`, (t) => {
+    const app = fixture(t); change(app);
     assert.ok(app.verify().errors.some((error) => error.startsWith(purchaseSourceError)));
     assert.ok(!app.verify({ targets: ['android'] }).errors.some((error) => error.startsWith(purchaseSourceError)));
+  });
+}
+
+// The installed Java is compared too, so a source edited after install fails
+// even though the pin, the lockfile and the version still name the archive.
+const purchaseJavaError = 'Android: capacitor-plugin-cdv-purchase PurchasePlugin.java must be the reviewed source';
+for (const [label, change] of [
+  ['the stock snapshot rule', (app) => app.write(purchaseJavaPath, purchaseJava.replace('onQueryPurchasesFinished(query.inAppResult, query.purchases);',
+    'onQueryPurchasesFinished(query.inAppResult.getResponseCode() == BillingResponseCode.OK ? query.inAppResult : query.subsResult, query.purchases);'))],
+  ['a missing source', (app) => app.remove(purchaseJavaPath)]]) {
+  test(`Android rejects ${label} of the purchase bridge under the reviewed pin`, (t) => {
+    const app = fixture(t); change(app);
+    assert.ok(app.verify().errors.some((error) => error.startsWith(purchaseJavaError)));
+    assert.ok(!app.verify({ targets: ['ios'] }).errors.some((error) => error.startsWith(purchaseJavaError)));
   });
 }
 
@@ -1247,14 +1262,6 @@ test('unused consent helper does not select the consumer consent policy', t => {
   const app = fixture(t);
   app.write('src/js/platform/consent-signals.js', '// legacy unused helper');
   assert.deepEqual(app.verify().errors, []);
-});
-
-test('local runtime candidate rejects a different archive integrity', t => {
-  const app = fixture(t);
-  const lock = app.read('package-lock.json');
-  lock.packages['node_modules/@barsuk/game-runtime'].integrity = 'sha512-wrong';
-  app.write('package-lock.json', lock);
-  assert.ok(app.verify().errors.some(error => error.includes('reviewed integrity')));
 });
 
 for (const call of ['applyConsentStatus(result.consentStatus)', 'applyConsentStatus(result.status)']) {

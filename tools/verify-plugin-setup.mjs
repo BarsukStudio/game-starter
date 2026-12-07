@@ -319,6 +319,15 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
   }
 
   if (targets.includes('android')) {
+    // The purchase plugin's Android bridge must be the reviewed source: it emits a
+    // purchase snapshot only when the one-time purchase query succeeded, and an
+    // overlapping query cannot finish with another query's list. Hashed like the
+    // iOS bridge below, for the same reason.
+    if (declared['capacitor-plugin-cdv-purchase']) {
+      const source = path.join(root, 'node_modules/capacitor-plugin-cdv-purchase/android/src/main/java/cc/fovea/iap/PurchasePlugin.java');
+      check(fs.existsSync(source) && createHash('sha256').update(fs.readFileSync(source)).digest('hex') === manifest.android.purchasePluginSourceSha256,
+        'Android: capacitor-plugin-cdv-purchase PurchasePlugin.java must be the reviewed source (purchase snapshot only from a successful one-time purchase query, per-query results); install the starter archive.');
+    }
     const rootGradle = code(read('android/build.gradle'));
     const appGradle = code(read('android/app/build.gradle'));
     const variables = code(read('android/variables.gradle'));
@@ -470,14 +479,15 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
   }
 
   if (targets.includes('ios')) {
-    // The purchase plugin's iOS bridge must be the reviewed source, whichever way it
-    // arrives (the starter's archive, or the npm package plus a game's patch): iOS 15
-    // Restore needs its receipt metadata path, and it never delivers a StoreKit
-    // transaction that failed verification (the JS layer has no receipt validator).
+    // The purchase plugin's iOS bridge must be the reviewed source: iOS 15 Restore
+    // needs its receipt metadata path, and it never delivers a StoreKit transaction
+    // that failed verification (the JS layer has no receipt validator). The pin and
+    // the lockfile name the starter's archive; the hash covers what is compiled,
+    // because an installed source can still be edited or patched after install.
     if (declared['capacitor-plugin-cdv-purchase']) {
       const source = path.join(root, 'node_modules/capacitor-plugin-cdv-purchase/ios/Sources/PurchasePlugin/PurchasePlugin.swift');
       check(fs.existsSync(source) && createHash('sha256').update(fs.readFileSync(source)).digest('hex') === manifest.ios.purchasePluginSourceSha256,
-        'iOS: capacitor-plugin-cdv-purchase PurchasePlugin.swift must be the reviewed source (iOS 15 receipt metadata, no unverified delivery); install the starter archive or apply the reviewed patch.');
+        'iOS: capacitor-plugin-cdv-purchase PurchasePlugin.swift must be the reviewed source (iOS 15 receipt metadata, no unverified delivery); install the starter archive.');
     }
     // Capacitor picks the iOS package manager the same way: a CapApp-SPM folder
     // means Swift Package Manager, otherwise CocoaPods.

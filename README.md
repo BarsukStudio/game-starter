@@ -198,18 +198,51 @@ requirements from runtime feature flags and local checks from device acceptance.
 
 ## Install
 
+A game vendors the starter as an archive of one commit, named by its full SHA,
+and pins it as a devDependency:
+
 ```json
 "devDependencies": {
-  "@barsuk/game-starter": "https://github.com/BarsukStudio/game-starter/archive/<sha>.tar.gz"
+  "@barsuk/game-starter": "file:vendor/game-starter-<full-sha>.tgz"
 }
 ```
 
-Pinned by exact SHA, as a devDependency. Nothing in a shipped bundle may import
-this package — consumers assert that in their own contract tests.
+Build the archive from a clone of this repository and commit it with the game:
+
+```bash
+git archive --format=tar.gz --prefix=package/ <full-sha> \
+  LICENSE PLUGINS.md contract package.json template testing tools \
+  > /path/to/game/vendor/game-starter-<full-sha>.tgz
+```
+
+This command reproduced the archives Gym, Gym 2 and Miner carry byte for byte
+(git 2.47). A local archive lets a starter candidate be installed and verified in
+a game before its commit may be pushed; the lockfile records an sha512
+`integrity` for it, as it does for a URL.
+
+`@barsuk/game-runtime` stays a GitHub archive URL pinned by full SHA, in
+`dependencies`:
+
+```json
+"@barsuk/game-runtime": "https://github.com/BarsukStudio/game-runtime/archive/<full-sha>.tar.gz"
+```
+
+Not `github:owner/repo#sha`: that is recorded in the lockfile as `git+ssh://`, so
+the install needs git and leans on the machine's ssh-to-https fallback, and npm
+skips the integrity check for a git dependency. The runtime revisions the plugin
+verifier accepts are listed in `template/plugins-manifest.json`.
+
+Nothing in a shipped bundle may import the starter — consumers assert that in
+their own contract tests.
 
 ## Updating a consumer
 
-Preserve the previous installed starter package before installing a candidate.
+Preserve the previous installed starter package before installing a candidate
+(for example, unpack the game's current `vendor/game-starter-<sha>.tgz`). Build
+the candidate's archive as in [Install](#install), point the devDependency at it
+and run `npm install`, so `package-lock.json` records its integrity. When the
+candidate's `template/plugins-manifest.json` names a new reviewed archive under
+`template/vendor/`, copy it into the game's `vendor/` and repin it the same way.
 Run `barsuk-compare-template --root /path/to/game --baseline /path/to/previous-starter`.
 Pass `--native-stack cas` for a CAS consumer; comparison uses the selected overlay.
 The report distinguishes unchanged files, consumer-only changes, template updates,
@@ -225,9 +258,8 @@ so an edit to either side needs a fresh review. The failure prints the hashes.
 
 Runtime 0.2.2 adds SDK inventory availability without resetting presentations or
 rewards. Runtime 0.2.1 fixes confirmation deadlines and dispatch-attempt identity in
-`purchase-finish`. The local Gym candidate consumes npm archives under `vendor/`
-with lockfile integrity. Published consumers keep their existing exact SHA until
-an explicit release and migration; do not fabricate a future SHA or a device pass.
+`purchase-finish`. Published consumers keep their existing exact SHA until an
+explicit release and migration; do not fabricate a future SHA or a device pass.
 
 The native release script requires consumer `verify:js` and `verify:native --
 <ios|android>` scripts. They must fail before build/sync if a mandatory check fails.

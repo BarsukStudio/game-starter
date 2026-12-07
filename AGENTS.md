@@ -89,22 +89,19 @@ Verify against the current release before reporting a change.
 
 ## Consumption
 
-Games pin an exact commit as a tarball URL, as a **devDependency**:
-
-```json
-"@barsuk/game-starter": "https://github.com/BarsukStudio/game-starter/archive/<sha>.tar.gz"
-```
-
-Not `github:owner/repo#sha`: that is recorded in the lockfile as `git+ssh://`, so
-the install needs git and leans on the machine's ssh-to-https fallback, and npm
-skips the integrity check for a git dependency.
+How a game pins the starter and the runtime, how the starter archive is built,
+and why, is owned by [README.md § Install](README.md#install); do not restate it
+here.
 
 A devDependency and never a runtime one: nothing in a shipped bundle may import
 the starter. Consumers assert that themselves.
 
-The repository is public so the archive URL resolves without credentials;
-`private: true` stays, because the package is consumed by SHA and never from the
-registry. A tag names a proven commit — it is not an install target.
+`git archive` ships tracked files only. The reviewed archives under
+`template/vendor/` match the `*.tgz` rule in `.gitignore`, so a new one is added
+with `git add -f`; otherwise the game's starter archive silently lacks it.
+
+The repository is public; `private: true` stays, because the package is consumed
+by SHA and never from the registry. A tag names a proven commit — it is not an install target.
 
 ## Plugin setup
 

@@ -74,9 +74,13 @@ existing blocks; never overwrite an entire native file with a snippet.
 ## 2. Native advertising and purchases
 
 - The purchase baseline is the reviewed local archive
-  `template/vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.3.tgz` (npm
-  13.20.0 with three iOS bridge changes; `localArchives` holds its integrity, and
-  `export-template` copies it into the seed's `vendor/`). On iOS 15, where StoreKit 2
+  `template/vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.4.tgz` (npm
+  13.20.0 with three iOS bridge changes and one Android bridge change;
+  `localArchives` holds its integrity, and `export-template` copies it into the
+  seed's `vendor/`). It is the only accepted pin: the stock npm `13.20.0` package
+  carries neither reviewed bridge. It is built with `npm pack` from the unpacked
+  previous archive with the changed sources and the bumped `version`, so the two
+  archives differ only in those files. On iOS 15, where StoreKit 2
   supports purchases/Restore but `AppTransaction` requires iOS 16, `refreshReceipts`
   supplies application metadata instead of rejecting, so Restore does not fail. A
   StoreKit transaction that failed verification is never delivered: the JS layer
@@ -85,11 +89,11 @@ existing blocks; never overwrite an entire native file with a snippet.
   verified delivery still goes through). While `purchase()` waits for StoreKit,
   the `Transaction.updates` observer holds back results for that product and
   `purchase()` replays them once it has emitted its own result, so one purchase
-  reaches JS as one `Purchased` (see below). The stock npm `13.20.0` pin stays in
-  `acceptedPins` for a game that patches the installed source itself (Gym). Either
-  way, `barsuk-verify-plugins` on iOS requires `PurchasePlugin.swift` to hash to
-  `ios.purchasePluginSourceSha256`. Changes require iOS 15 and iOS 16+ sandbox
-  purchase and Restore QA.
+  reaches JS as one `Purchased` (see below). `barsuk-verify-plugins` requires the
+  installed `PurchasePlugin.swift` to hash to `ios.purchasePluginSourceSha256` on
+  iOS and `PurchasePlugin.java` to hash to `android.purchasePluginSourceSha256` on
+  Android, so a source edited after install fails even under the right pin.
+  Changes require iOS 15 and iOS 16+ sandbox purchase and Restore QA.
   Duplicate `Purchased`, fixed in this archive (stock npm 13.20.0 still has it;
   seen in an automated run on an iPhone 6s, iOS 15.8.5, Sandbox, 2026-12-01):
   when the `Transaction.updates` observer delivered a purchase before
@@ -110,6 +114,46 @@ existing blocks; never overwrite an entire native file with a snippet.
   sheet, got a new transaction id and were finished at once, with one
   `Purchased` per id; before the change every Miner purchase had hit the race.
   iOS 16+ has not been run.
+  Android purchase snapshot, changed in barsuk.4 (stock npm 13.20.0 still has the
+  old code; the claims come from the plugin source and from the Billing 9.0.0
+  library classes in the Gradle cache, not from a device). The JS layer takes
+  `setPurchases` as everything the player owns on Google Play: it drops every
+  receipt missing from the list and raises `receiptsReady`, applying lists in
+  arrival order. `queryPurchases()` sends an INAPP and, where subscriptions are
+  supported, a SUBS query. Billing calls each listener on a worker of its own
+  thread pool, or through a `Handler` when the query times out, so the two
+  answers can arrive at the same time and one listener can be called twice. The
+  stock code emitted the SUBS list when INAPP failed and SUBS succeeded, which JS
+  read as "no one-time purchases"; it kept both results in plugin fields shared
+  by overlapping queries (one from `handleOnStart`, one from `getPurchases()`),
+  so one query's INAPP answer and another's SUBS answer could finish the second
+  with a list holding only subscriptions; and with no lock, a SUBS answer could
+  finish a query while its INAPP answer was still being recorded. Now each query
+  keeps its results to itself and decides once whether it queries SUBS; each
+  answer is recorded and completion decided under the query's lock; a query
+  finishes once, keeping the first answer to each of its two queries; and it
+  emits `setPurchases` only when its INAPP query succeeded. A failed INAPP
+  result is only logged, as when both fail, and the list, and with it Google
+  Play's `receiptsReady`, waits for the next successful query.
+  `test/purchase-query-race.test.mjs` runs
+  the method against fake Billing types: both callback orders, either query
+  failing, no subscription support, the two callbacks of one query on two
+  threads, a listener called twice, and overlapping queries with different
+  lists. The changed source compiled in Gym 2's Android project
+  (`compileDebugJavaWithJavac`, 2026-12-07). Known limits, unchanged from
+  upstream: overlapping refreshes send their snapshots independently, so an
+  older read can reach JS last and replace a newer list until the next query;
+  ordering them by start would be wrong, because the reads run on Billing's pool
+  threads and a later-started query can read first. They are not serialised on
+  purpose: an in-flight flag that never clears, because a listener is never
+  called, would stop purchase refreshes for the rest of the process. A failed
+  SUBS query with a successful INAPP query is still reported as a complete
+  snapshot without subscriptions (no studio game sells one; revisit before the
+  first subscription product), and `getPurchases()` still resolves as soon as
+  the query is requested — before it answers, and before it is even sent when
+  the billing service has to reconnect first. Android QA
+  needed, not run: a purchase, a pending purchase replayed at start, and Remove
+  Ads ownership at start.
 - Put the game's ad units, provider policy, store links and product catalogue in
   its platform config. Register the real products in each store separately.
 - Android AdMob needs the game's AdMob application ID in the application manifest:
@@ -852,9 +896,9 @@ Do not include legacy AdMob/Yandex native IDs or provider-switch storage keys.
 The `admob` template selection preserves the existing two-provider routing.
 
 Use the CAS package pins and reviewed local archive integrity in
-`template/plugins-manifest.json`; the runtime baseline is 0.2.2 as a reviewed local archive. The older reviewed
-source commit and the published 0.2.2 revision remain accepted through the
-manifest's `acceptedPins`; CAS requires
+`template/plugins-manifest.json`; the runtime baseline is the 0.6.0 source
+archive pinned by full SHA. Earlier reviewed runtime revisions remain accepted
+through the manifest's `acceptedPins`; CAS requires
 `setAvailability` and rejects a runtime without it. Consumers retain their
 existing pins until explicitly migrated. CAS telemetry requires Firebase Analytics.
 
