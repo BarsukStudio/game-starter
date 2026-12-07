@@ -480,9 +480,13 @@ merges it from the template.
 
 Add the native ConsentSignals plugin as described in
 [Local startup and native consent](#local-startup-and-native-consent). In
-`bridge.js`, import `startMetaAppEvents` and call it without awaiting right
-after the AdMob startup returns ready, and again after each AdMob recovery that
-returns ready: a retried consent flow may settle the choices only then. A ready
+the game's platform entry (its bootstrap module, before the game module
+loads), import `nativeAdHooks` from `./native-ad-hooks.js` and
+`startMetaAppEvents`, and set `nativeAdHooks.onAdMobReady = startMetaAppEvents`.
+The bridge calls it without
+awaiting right after the AdMob startup returns ready, and again after each
+AdMob recovery that returns ready: a retried consent flow may settle the
+choices only then. A ready
 AdMob startup has run the UMP flow and, on iOS, the tracking prompt in this
 launch; a failed one may have stopped before either, so it must not start Meta.
 The Yandex and ad-free routes never run UMP and do not start Meta. On Android

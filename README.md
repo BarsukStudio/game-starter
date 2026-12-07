@@ -9,7 +9,25 @@ the transport layer a game bundles, and `scripts/`, the build, sync and release
 scripts it runs under Node — plus `schemas/`, which states what a consumer's two
 config files must provide and is imported from this package rather than copied.
 
-Current contract: **0.8.0**; package: **0.1.0-alpha.40**.
+Current contract: **0.8.0**; package: **0.1.0-alpha.56**.
+Alpha.56 takes the portal and native-routing work Muscle Clicker carried as
+template divergences. The Yandex Games adapter shares one `YaGames.init()`,
+sends Game Ready (`LoadingAPI.ready()`) once the game's `firstScreenReady`
+fulfills (a Yandex build must pass it), starts the sticky banner without
+holding startup, and counts the next interstitial as loaded only 60 s after an
+ad that opened and 30 s after a call that ended without opening. The
+CrazyGames adapter moves to SDK v3 with one shared `SDK.init()`,
+`notifyGameplayStart()`, the portal language, no banner and the build's
+`runtimeTarget.ads` switch; the entry module starts the SDK for the gameplay
+signal. On both portal builds the store links do not navigate. A new
+`platform/native-ad-hooks.js`, which the bridge imports, lets the game's
+platform entry route the native network (`resolveNativeAdProvider`; the locale
+route stays the default and the fallback) and start SDKs after a ready AdMob
+start (`onAdMobReady`); Meta App Events now starts through it (PLUGINS.md §3a).
+The controller API and the contract are unchanged. Games that build only the
+generic target see no portal change; a game that updates its CrazyGames copies
+must add the gameplay-start subscription, and either portal build needs a check
+on the portal.
 Alpha.40 pins the Meta Audience Network bidding adapter (Android and iOS
 6.22.1.0, matching the pinned Google Mobile Ads SDKs). PLUGINS.md describes the
 setup: one Gradle line, one pod, a localhost-only cleartext exception for Meta's

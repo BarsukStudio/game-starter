@@ -15,6 +15,7 @@ import {
 } from './env.js';
 import * as nativeShell from './native-shell.js';
 import { setNativeUserProperty } from './native-analytics.js';
+import { nativeAdHooks } from './native-ad-hooks.js';
 import * as crazyGames from './ads/crazygames-web.js';
 import * as yandexWeb from './ads/yandex-web.js';
 import * as nativeYandex from './ads/native-yandex.js';
@@ -39,6 +40,8 @@ const state = {
   callbacks: {},
   provider: 'none',
   providerSource: 'unresolved',
+  // Named by a game resolver that reads the route from Remote Config.
+  remoteConfigKey: null,
   removeAdsFlag: false,
 };
 
@@ -72,11 +75,34 @@ function clearDisabledProductionAdProviderOverride() {
   }
 }
 
+// A game may route the native network itself — from Remote Config, say —
+// through `nativeAdHooks.resolveNativeAdProvider` (see native-ad-hooks.js).
+// The QA override still wins. Only that path is asynchronous: the override and
+// the locale route answer at once, so a game without a resolver binds its
+// recovery listeners before the initializer returns, as it always did.
 function resolveNativeAdProvider(locale) {
   const debugOverride = readDebugNativeAdProviderOverride();
   if (debugOverride) {
     return { provider: debugOverride, source: 'debug', debugOverride };
   }
+  if (nativeAdHooks.resolveNativeAdProvider) return resolveGameAdRoute(locale);
+  return localeAdRoute(locale);
+}
+
+// A resolver that fails leaves the launch on the locale route rather than
+// without ads until the next start.
+async function resolveGameAdRoute(locale) {
+  try {
+    const { remoteConfigKey = null, ...route } = await nativeAdHooks.resolveNativeAdProvider(locale);
+    state.remoteConfigKey = remoteConfigKey;
+    return { ...route, debugOverride: 'auto' };
+  } catch (error) {
+    console.warn('Game ad route failed; using the locale route', error);
+    return localeAdRoute(locale);
+  }
+}
+
+function localeAdRoute(locale) {
   return {
     provider: shouldUseNativeYandexAds(locale) ? 'yandex' : 'admob',
     source: 'locale',
@@ -97,7 +123,7 @@ function getNativeAdProviderDebugStatus() {
       : normalizeActiveNativeAdProvider(),
     source: state.providerSource,
     debugOverride: readDebugNativeAdProviderOverride() || 'auto',
-    remoteConfigKey: null,
+    remoteConfigKey: state.remoteConfigKey,
     testMode: APP_CONFIG.ads.nativeTestMode,
     adsRemoved: state.removeAdsFlag,
   };
@@ -154,12 +180,13 @@ function registerNativeAdProviderDebugHelper() {
     try {
       await removeNativeBannersBeforeDebugReload();
 
-      const selection = resolveNativeAdProvider(state.callbacks.locale);
+      const pending = resolveNativeAdProvider(state.callbacks.locale);
+      const selection = pending instanceof Promise ? await pending : pending;
       const status = {
         provider: selection.provider,
         source: selection.source,
         debugOverride: selection.debugOverride,
-        remoteConfigKey: null,
+        remoteConfigKey: state.remoteConfigKey,
         testMode: APP_CONFIG.ads.nativeTestMode,
         adsRemoved: state.removeAdsFlag,
         reloading: true,
@@ -183,8 +210,10 @@ registerNativeAdProviderDebugHelper();
 // actually chose. Empty string means "no portal answer, keep the browser
 // locale" — every caller must treat it that way rather than as a language.
 export async function getPortalLanguage() {
-  if (isNative || runtimeTarget.target !== 'yandex') return '';
-  return yandexWeb.getPortalLanguage();
+  if (isNative) return '';
+  if (runtimeTarget.target === 'yandex') return yandexWeb.getPortalLanguage();
+  if (runtimeTarget.target === 'crazygames') return crazyGames.getPortalLanguage();
+  return '';
 }
 
 // Native SDKs report presentation almost immediately. Portal SDKs insert their
@@ -409,6 +438,8 @@ function bindAdmobRecovery() {
     state.provider = 'admob-native';
     void nativeAdmob.init(createAdAdapterDeps()).then(ready => {
       if (!ready) state.provider = 'none';
+      // A retried consent flow may have settled the choices only now.
+      else notifyAdMobReady();
     }).catch(error => {
       state.provider = 'none';
       console.warn('AdMob recovery failed', error);
@@ -453,17 +484,29 @@ function bindYandexRecovery() {
   document.addEventListener('visibilitychange', recover);
 }
 
+// The game's hook for SDKs that must start after UMP and the iOS tracking
+// prompt (native-ad-hooks.js). Not awaited, and its failure stays its own.
+function notifyAdMobReady() {
+  Promise.resolve()
+    .then(() => nativeAdHooks.onAdMobReady?.())
+    .catch((error) => console.warn('onAdMobReady failed', error));
+}
+
 async function initializeAds(callbacks) {
   state.callbacks = callbacks;
   state.removeAdsFlag ||= Boolean(callbacks.removeAdsFlag);
 
   if (isNative) {
-    const selection = resolveNativeAdProvider(callbacks.locale);
+    // Awaited only when it is a promise (a game resolver): see above.
+    const pending = resolveNativeAdProvider(callbacks.locale);
+    const selection = pending instanceof Promise ? await pending : pending;
     state.providerSource = selection.source;
     // The route this launch took, so every report can split by it — including
     // players who never reach an ad event. Ad events still carry their own
     // ad_provider for the network that actually served.
     setNativeUserProperty('bs_ad_provider', selection.provider);
+    // A game that routes itself has more than one source to split reports by.
+    if (nativeAdHooks.resolveNativeAdProvider) setNativeUserProperty('bs_ad_provider_source', selection.source);
     if (selection.provider === 'off') {
       state.provider = 'none';
       return;
@@ -484,10 +527,26 @@ async function initializeAds(callbacks) {
     state.provider = 'admob-native';
     bindAdmobRecovery();
     if (!await nativeAdmob.init(createAdAdapterDeps())) state.provider = 'none';
+    // A ready startup has run UMP and the iOS tracking prompt in this launch.
+    // A failed one may have run neither.
+    if (state.provider === 'admob-native') notifyAdMobReady();
     return;
   }
 
   if (runtimeTarget.target === 'yandex') {
+    // Yandex Game Ready (requirement 1.19.2): tell the portal once the first
+    // screen is up (`firstScreenReady`; a Yandex build must pass it). Started
+    // before the adapter's init and not awaited, so it depends only on the SDK
+    // and the first screen — never on the banner status — and the SDK, the
+    // preloads and the language lookup never wait on the intro.
+    // Only a settled signal sends it: without one the game has not said its
+    // first screen is up, and a refused one says it is not.
+    if (callbacks.firstScreenReady) {
+      void Promise.resolve(callbacks.firstScreenReady).then(
+        () => yandexWeb.notifyGameReady(),
+        (error) => console.warn('First-screen signal failed; Yandex Game Ready not sent', error),
+      );
+    }
     // Set before the adapter runs, exactly where the adapter used to set it
     // itself: the preloads it starts dispatch on this value. Only a throwing
     // `YaGames.init()` answers false — an absent SDK keeps the provider and is
@@ -505,11 +564,16 @@ async function initializeAds(callbacks) {
   }
 
   if (runtimeTarget.target === 'crazygames') {
-    // The provider is set before the adapter runs, exactly where the adapter
-    // used to set it itself: the preloads it starts dispatch on this value.
-    // Its return is deliberately not a branch here — CrazyGames never reports a
-    // failed initialization (see `ads/crazygames-web.js`), so only an exception
-    // reaches the catch below.
+    // The build's ads switch decides. Off, the provider stays 'none' and no ad
+    // request ever leaves the game; the entry module starts the SDK either way,
+    // for the gameplay signal.
+    if (!runtimeTarget.ads) return;
+    // Set before the adapter runs, exactly where the adapter used to set it
+    // itself: the preloads it starts dispatch on this value. Its return is
+    // deliberately not a branch: an absent SDK or a failed `SDK.init()` keeps
+    // the provider, is reported per attempt, and the next attempt retries the
+    // start (see `ads/crazygames-web.js`), so only an exception reaches the
+    // catch below.
     state.provider = 'crazygames-web';
     try {
       crazyGames.init(createAdAdapterDeps());
@@ -586,8 +650,7 @@ export function getPurchaseProducts() {
 // `return await` in the async branches below is load-bearing, not style: a bare
 // `return adapterPromise` settles after this function has already left the try,
 // so an SDK rejection would escape as an unhandled rejection instead of becoming
-// the `showFailed` the lifecycle needs. CrazyGames is synchronous and throws
-// inside the try on its own.
+// the `showFailed` the lifecycle needs.
 export async function showInterstitialAd() {
   if (state.privacyAdsStopped) {
     state.callbacks.onInterstitialShowFailed?.(new Error('Advertising stopped after privacy options'));
@@ -621,7 +684,7 @@ export async function showInterstitialAd() {
       case 'yandex-web':
         return await yandexWeb.showInterstitial();
       case 'crazygames-web':
-        return crazyGames.showInterstitial();
+        return await crazyGames.showInterstitial();
       default:
         lifecycle.showFailed(new Error(`Interstitial provider ${state.provider} is unavailable`));
         return false;
@@ -636,8 +699,7 @@ export async function showInterstitialAd() {
 // `return await` in the async branches below is load-bearing, not style: a bare
 // `return adapterPromise` settles after this function has already left the try,
 // so an SDK rejection would escape as an unhandled rejection instead of becoming
-// the `showFailed` the lifecycle needs. CrazyGames is synchronous and throws
-// inside the try on its own.
+// the `showFailed` the lifecycle needs.
 export async function showRewardedAd(onRewardConfirmed) {
   if (state.privacyAdsStopped) {
     state.callbacks.onRewardedShowFailed?.(new Error('Advertising stopped after privacy options'));
@@ -663,7 +725,7 @@ export async function showRewardedAd(onRewardConfirmed) {
       case 'yandex-web':
         return await yandexWeb.showRewarded();
       case 'crazygames-web':
-        return crazyGames.showRewarded();
+        return await crazyGames.showRewarded();
       default:
         lifecycle.showFailed(new Error(`Rewarded provider ${state.provider} is unavailable`));
         return false;
@@ -741,14 +803,25 @@ function hideBannerAd() {
   }
 }
 
+// Yandex Games and CrazyGames forbid sending the player away from the portal, so
+// on those builds neither store link navigates. Asked of the build target, not
+// of the provider: a failed SDK init (or ads switched off) leaves the provider
+// off, and must not reopen the store link.
+const isYandexWebBuild = !isNative && runtimeTarget.target === 'yandex';
+const isPortalWebBuild = isYandexWebBuild || (!isNative && runtimeTarget.target === 'crazygames');
+
 export function openDeveloperPage() {
+  // The button is hidden on the portal builds; this is the safety net.
+  if (isPortalWebBuild) return;
   window.location.replace(APP_CONFIG.links[getStoreKey()].developer);
 }
 
 export async function requestRating() {
-  // The portal prompt replaces the store page only when the portal actually
-  // handled it; every other answer falls through to the store link.
-  if (state.provider === 'yandex-web' && await yandexWeb.requestReview()) return;
+  // On Yandex the portal's own review prompt is the whole answer.
+  if (isYandexWebBuild) return yandexWeb.requestReview();
+  // CrazyGames has no review prompt to offer instead.
+  if (isPortalWebBuild) return false;
+
 
   window.location.replace(APP_CONFIG.links[getStoreKey()].app);
 }

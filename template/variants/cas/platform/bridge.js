@@ -25,8 +25,10 @@ const state = { callbacks: {}, provider: 'none', removeAdsFlag: false };
 // actually chose. Empty string means "no portal answer, keep the browser
 // locale" — every caller must treat it that way rather than as a language.
 export async function getPortalLanguage() {
-  if (isNative || runtimeTarget.target !== 'yandex') return '';
-  return yandexWeb.getPortalLanguage();
+  if (isNative) return '';
+  if (runtimeTarget.target === 'yandex') return yandexWeb.getPortalLanguage();
+  if (runtimeTarget.target === 'crazygames') return crazyGames.getPortalLanguage();
+  return '';
 }
 
 // Native SDKs report presentation almost immediately. Portal SDKs insert their
@@ -188,6 +190,19 @@ async function initializeAds(callbacks) {
   }
 
   if (runtimeTarget.target === 'yandex') {
+    // Yandex Game Ready (requirement 1.19.2): tell the portal once the first
+    // screen is up (`firstScreenReady`; a Yandex build must pass it). Started
+    // before the adapter's init and not awaited, so it depends only on the SDK
+    // and the first screen — never on the banner status — and the SDK, the
+    // preloads and the language lookup never wait on the intro.
+    // Only a settled signal sends it: without one the game has not said its
+    // first screen is up, and a refused one says it is not.
+    if (callbacks.firstScreenReady) {
+      void Promise.resolve(callbacks.firstScreenReady).then(
+        () => yandexWeb.notifyGameReady(),
+        (error) => console.warn('First-screen signal failed; Yandex Game Ready not sent', error),
+      );
+    }
     // Set before the adapter runs, exactly where the adapter used to set it
     // itself: the preloads it starts dispatch on this value. Only a throwing
     // `YaGames.init()` answers false — an absent SDK keeps the provider and is
@@ -205,11 +220,16 @@ async function initializeAds(callbacks) {
   }
 
   if (runtimeTarget.target === 'crazygames') {
-    // The provider is set before the adapter runs, exactly where the adapter
-    // used to set it itself: the preloads it starts dispatch on this value.
-    // Its return is deliberately not a branch here — CrazyGames never reports a
-    // failed initialization (see `ads/crazygames-web.js`), so only an exception
-    // reaches the catch below.
+    // The build's ads switch decides. Off, the provider stays 'none' and no ad
+    // request ever leaves the game; the entry module starts the SDK either way,
+    // for the gameplay signal.
+    if (!runtimeTarget.ads) return;
+    // Set before the adapter runs, exactly where the adapter used to set it
+    // itself: the preloads it starts dispatch on this value. Its return is
+    // deliberately not a branch: an absent SDK or a failed `SDK.init()` keeps
+    // the provider, is reported per attempt, and the next attempt retries the
+    // start (see `ads/crazygames-web.js`), so only an exception reaches the
+    // catch below.
     state.provider = 'crazygames-web';
     try {
       crazyGames.init(createAdAdapterDeps());
@@ -286,8 +306,7 @@ export function getPurchaseProducts() {
 // `return await` in the async branches below is load-bearing, not style: a bare
 // `return adapterPromise` settles after this function has already left the try,
 // so an SDK rejection would escape as an unhandled rejection instead of becoming
-// the `showFailed` the lifecycle needs. CrazyGames is synchronous and throws
-// inside the try on its own.
+// the `showFailed` the lifecycle needs.
 export async function showInterstitialAd() {
   if (state.provider === 'cas-native' && nativeCas.hasPresentation()
     && !['interstitial', 'rewarded'].some(nativeCas.isPresentationUnresolved)) return false;
@@ -313,7 +332,7 @@ export async function showInterstitialAd() {
       case 'yandex-web':
         return await yandexWeb.showInterstitial();
       case 'crazygames-web':
-        return crazyGames.showInterstitial();
+        return await crazyGames.showInterstitial();
       default:
         lifecycle.showFailed(new Error(`Interstitial provider ${state.provider} is unavailable`));
         return false;
@@ -328,8 +347,7 @@ export async function showInterstitialAd() {
 // `return await` in the async branches below is load-bearing, not style: a bare
 // `return adapterPromise` settles after this function has already left the try,
 // so an SDK rejection would escape as an unhandled rejection instead of becoming
-// the `showFailed` the lifecycle needs. CrazyGames is synchronous and throws
-// inside the try on its own.
+// the `showFailed` the lifecycle needs.
 export async function showRewardedAd(onRewardConfirmed) {
   if (reportUnresolvedPresentation('rewarded', () => {
     state.callbacks.onRewardedShowFailed?.(new Error('Ad presentation state is unknown'));
@@ -347,7 +365,7 @@ export async function showRewardedAd(onRewardConfirmed) {
       case 'yandex-web':
         return await yandexWeb.showRewarded();
       case 'crazygames-web':
-        return crazyGames.showRewarded();
+        return await crazyGames.showRewarded();
       default:
         lifecycle.showFailed(new Error(`Rewarded provider ${state.provider} is unavailable`));
         return false;
@@ -411,14 +429,25 @@ function hideBannerAd() {
   if (state.provider === 'cas-native') nativeCas.hideBanner();
 }
 
+// Yandex Games and CrazyGames forbid sending the player away from the portal, so
+// on those builds neither store link navigates. Asked of the build target, not
+// of the provider: a failed SDK init (or ads switched off) leaves the provider
+// off, and must not reopen the store link.
+const isYandexWebBuild = !isNative && runtimeTarget.target === 'yandex';
+const isPortalWebBuild = isYandexWebBuild || (!isNative && runtimeTarget.target === 'crazygames');
+
 export function openDeveloperPage() {
+  // The button is hidden on the portal builds; this is the safety net.
+  if (isPortalWebBuild) return;
   window.location.replace(APP_CONFIG.links[getStoreKey()].developer);
 }
 
 export async function requestRating() {
-  // The portal prompt replaces the store page only when the portal actually
-  // handled it; every other answer falls through to the store link.
-  if (state.provider === 'yandex-web' && await yandexWeb.requestReview()) return;
+  // On Yandex the portal's own review prompt is the whole answer.
+  if (isYandexWebBuild) return yandexWeb.requestReview();
+  // CrazyGames has no review prompt to offer instead.
+  if (isPortalWebBuild) return false;
+
 
   window.location.replace(APP_CONFIG.links[getStoreKey()].app);
 }

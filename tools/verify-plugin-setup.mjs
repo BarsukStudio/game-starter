@@ -303,9 +303,25 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
   if (meta) {
     check(sameAsTemplate('meta-app-events.js'), 'Meta App Events: module differs from the reviewed template.');
     check(sameAsTemplate('consent-signals.js'), 'Meta App Events: consent signals differ from the reviewed template.');
-    const bridge = scanModule(read('src/js/platform/bridge.js'));
-    check(bridge.staticImports.some((entry) => entry.specifier === './meta-app-events.js' && entry.names.includes('startMetaAppEvents'))
-      && /\bstartMetaAppEvents\s*\(/.test(bridge.code), 'Meta App Events: bridge.js must import and call startMetaAppEvents.');
+    // The template bridge starts Meta through `nativeAdHooks.onAdMobReady`,
+    // which the game's platform entry sets (native-ad-hooks.js).
+    const sources = [];
+    (function collect(dir) {
+      for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        const file = path.posix.join(dir, entry.name);
+        if (entry.isDirectory()) collect(file);
+        else if (file.endsWith('.js')) sources.push(scanModule(fs.readFileSync(path.join(root, file), 'utf8')));
+      }
+    })('src/js');
+    const importsName = (module, name, suffix) => module.staticImports.some((entry) => entry.specifier?.endsWith(suffix) && entry.names.includes(name));
+    check(sources.some((module) => importsName(module, 'startMetaAppEvents', '/meta-app-events.js')
+      && importsName(module, 'nativeAdHooks', '/native-ad-hooks.js')
+      // The function itself, not its result: `startMetaAppEvents()` would start
+      // Meta before consent and leave the bridge a promise.
+      // A semicolon or the end of the file: a line end alone would let `()` on
+      // the next line call it.
+      && /\bnativeAdHooks\.onAdMobReady\s*=\s*startMetaAppEvents\s*(?:;|$)/.test(module.code)),
+    'Meta App Events: set nativeAdHooks.onAdMobReady = startMetaAppEvents in the platform entry.');
   }
 
   if (diagnostics) {

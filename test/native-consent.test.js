@@ -379,6 +379,7 @@ for (const source of ['locale', 'debug']) {
       nativeAdmob: { init: async () => { admobAttempts++; return true; } },
       createAdAdapterDeps: () => ({}), bindAdmobRecovery() {}, console,
       setNativeUserProperty: (key, value) => userProperties.push([key, value]),
+      nativeAdHooks: {},
     };
     const api = vm.runInNewContext(`${recovery}\n${initialize}\n({ initializeAds });`, context);
     await api.initializeAds({ locale: 'ru-RU' });
@@ -419,6 +420,7 @@ test('Yandex recovery retains a signal received during initial setup and handles
     createAdAdapterDeps: () => ({}), bindAdmobRecovery() {},
     nativeShell: { bindNativeLifecycle: async handlers => { nativeHandlers = handlers; } }, console,
     setNativeUserProperty() {},
+    nativeAdHooks: {},
   };
   const api = vm.runInNewContext(`${startup}\n${recovery}\n${initialize}\n${lifecycle}`.replaceAll('export ', '') + '\n({ initializePlatformServices, bindNativeLifecycle });', context);
   const initial = api.initializePlatformServices({ locale: 'ru-RU' });

@@ -1022,7 +1022,7 @@ function metaFixture(t) {
   for (const file of ['meta-app-events.js', 'consent-signals.js']) {
     app.write(`src/js/platform/${file}`, fs.readFileSync(new URL(`../template/platform/${file}`, import.meta.url), 'utf8'));
   }
-  app.write('src/js/platform/bridge.js', "import { startMetaAppEvents } from './meta-app-events.js';\nvoid startMetaAppEvents();");
+  app.write('src/js/platform/bootstrap.js', "import { nativeAdHooks } from './native-ad-hooks.js';\nimport { startMetaAppEvents } from './meta-app-events.js';\nnativeAdHooks.onAdMobReady = startMetaAppEvents;");
   return app;
 }
 
@@ -1041,11 +1041,29 @@ test('Meta App Events rejects a drifted module or consent policy and a missing s
   const app = metaFixture(t);
   app.append('src/js/platform/meta-app-events.js', '\n// local change');
   app.write('src/js/platform/consent-signals.js', "export function hasMetaConsent() { return true; }");
-  app.write('src/js/platform/bridge.js', "// import { startMetaAppEvents } from './meta-app-events.js';");
+  app.write('src/js/platform/bootstrap.js', "import { nativeAdHooks } from './native-ad-hooks.js';\n// import { startMetaAppEvents } from './meta-app-events.js';\nnativeAdHooks.onAdMobReady = startMetaAppEvents;");
   const errors = app.verify().errors;
   assert.ok(errors.includes('Meta App Events: module differs from the reviewed template.'));
   assert.ok(errors.includes('Meta App Events: consent signals differ from the reviewed template.'));
-  assert.ok(errors.includes('Meta App Events: bridge.js must import and call startMetaAppEvents.'));
+  assert.ok(errors.includes('Meta App Events: set nativeAdHooks.onAdMobReady = startMetaAppEvents in the platform entry.'));
+});
+
+test('Meta App Events rejects a hook set to a call instead of the function', (t) => {
+  const app = metaFixture(t);
+  app.write('src/js/platform/bootstrap.js', "import { nativeAdHooks } from './native-ad-hooks.js';\nimport { startMetaAppEvents } from './meta-app-events.js';\nnativeAdHooks.onAdMobReady = startMetaAppEvents();");
+  assert.ok(app.verify().errors.includes('Meta App Events: set nativeAdHooks.onAdMobReady = startMetaAppEvents in the platform entry.'));
+});
+
+test('Meta App Events rejects a call split onto the next line', (t) => {
+  const app = metaFixture(t);
+  app.write('src/js/platform/bootstrap.js', "import { nativeAdHooks } from './native-ad-hooks.js';\nimport { startMetaAppEvents } from './meta-app-events.js';\nnativeAdHooks.onAdMobReady = startMetaAppEvents\n();\nexport {};");
+  assert.ok(app.verify().errors.includes('Meta App Events: set nativeAdHooks.onAdMobReady = startMetaAppEvents in the platform entry.'));
+});
+
+test('Meta App Events rejects a hook that is never set', (t) => {
+  const app = metaFixture(t);
+  app.write('src/js/platform/bootstrap.js', "import { nativeAdHooks } from './native-ad-hooks.js';\nimport { startMetaAppEvents } from './meta-app-events.js';\nconst unused = { onAdMobReady: startMetaAppEvents };");
+  assert.ok(app.verify().errors.includes('Meta App Events: set nativeAdHooks.onAdMobReady = startMetaAppEvents in the platform entry.'));
 });
 
 for (const [name, edit, message] of [
