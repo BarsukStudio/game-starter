@@ -10,10 +10,11 @@ const moduleUrl = [
 ].find(url => fs.existsSync(url));
 assert.ok(moduleUrl, 'Copy the shared collector to src/js/platform/ads before running this test.');
 const source = fs.readFileSync(moduleUrl, 'utf8');
-function fixture({ native = true, platform = 'android', fail = false } = {}) {
-  const calls = [], warnings = [], listeners = new Map();
+function fixture({ native = true, platform = 'android', fail = false, hook = null } = {}) {
+  const calls = [], warnings = [], listeners = new Map(), revenue = [];
   const context = {
     isNative: native, nativePlatform: platform,
+    nativeAdHooks: { onAdRevenue: hook ?? ((event) => { revenue.push({ ...event }); }) },
     crypto: { randomUUID }, console: { warn: (...args) => warnings.push(args) },
     FirebaseAnalytics: { logEvent: async (event) => {
       calls.push(event);
@@ -28,7 +29,7 @@ function fixture({ native = true, platform = 'android', fail = false } = {}) {
     listeners.set(name, handler);
     return { remove() {} };
   } };
-  return { ...context, calls, warnings, listeners, plugin };
+  return { ...context, calls, warnings, listeners, plugin, revenue };
 }
 const paid = { valueMicros: 12500, currencyCode: 'USD', precision: 1, adUnitId: 'unit', networkName: 'network' };
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -134,5 +135,42 @@ test('delivery failure is consumed without retries; registration failure can rec
   f.listeners.get('paid')(paid);
   await flush();
   assert.equal(f.calls.length, 1);
+  assert.equal(f.warnings.length, 2);
+});
+
+test('the revenue hook gets production revenue above zero, in the network currency', async () => {
+  for (const provider of ['admob', 'yandex']) {
+    const f = fixture();
+    await f.bindAdRevenueEvents(f.plugin, provider, { banner: 'paid', rewarded: 'rewardedPaid' }, false);
+    f.listeners.get('paid')(provider === 'admob' ? paid
+      : { impressionData: JSON.stringify({ revenue: '0.056', currency: 'RUB', precision: 'estimated' }) });
+    f.listeners.get('rewardedPaid')(provider === 'admob' ? { ...paid, valueMicros: 0 }
+      : { impressionData: JSON.stringify({ revenue: '0', currency: 'RUB' }) });
+    f.listeners.get('rewardedPaid')(provider === 'admob' ? { ...paid, currencyCode: 'usd' } : { impressionData: '{' });
+    f.listeners.get('rewardedPaid')({});
+    await flush();
+    assert.equal(f.calls.length, 4, 'every impression still reaches Firebase');
+    assert.deepEqual(f.revenue, [provider === 'admob'
+      ? { provider, format: 'banner', amount: 0.0125, currency: 'USD' }
+      : { provider, format: 'banner', amount: 0.056, currency: 'RUB' }]);
+  }
+});
+
+test('test ads never reach the revenue hook', async () => {
+  const f = fixture();
+  await f.bindAdRevenueEvents(f.plugin, 'admob', { banner: 'paid' }, true);
+  f.listeners.get('paid')(paid);
+  await flush();
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.revenue, []);
+});
+
+test('a failing revenue hook is contained and leaves Firebase delivery alone', async () => {
+  const f = fixture({ hook: () => { throw new Error('hook'); } });
+  await f.bindAdRevenueEvents(f.plugin, 'admob', { banner: 'paid' }, false);
+  f.listeners.get('paid')(paid);
+  f.listeners.get('paid')(paid);
+  await flush();
+  assert.equal(f.calls.length, 2);
   assert.equal(f.warnings.length, 2);
 });

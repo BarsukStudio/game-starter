@@ -1,6 +1,7 @@
 import { createRequestId } from '../request-id.js';
 import { FirebaseAnalytics } from '@capacitor-firebase/analytics';
 import { isNative, nativePlatform } from '../env.js';
+import { nativeAdHooks } from '../native-ad-hooks.js';
 
 const registrations = new WeakMap();
 const ADMOB_PRECISION = ['unknown', 'estimated', 'publisher_provided', 'precise'];
@@ -72,6 +73,17 @@ export function revenueParameters(provider, format, payload, testAds) {
   return params;
 }
 
+// The revenue signal for a measurement SDK (`nativeAdHooks.onAdRevenue`). Only
+// money a network reported for a production impression: a test impression and a
+// zero are not revenue, and AdMob reports a test bidding impression as zero with
+// unknown precision, which the telemetry above still records as reported.
+function reportRevenue(provider, format, params, testAds) {
+  if (testAds || params.revenue_status !== 'reported' || !(params.revenue_amount > 0)) return;
+  const event = { provider, format, amount: params.revenue_amount, currency: params.revenue_currency };
+  void Promise.resolve().then(() => nativeAdHooks.onAdRevenue?.(event))
+    .catch((error) => console.warn('Ad revenue hook failed', error));
+}
+
 export async function bindAdRevenueEvents(plugin, provider, events, testAds) {
   if (!isNative || !['android', 'ios'].includes(nativePlatform)) return;
   let bound = registrations.get(plugin);
@@ -79,14 +91,13 @@ export async function bindAdRevenueEvents(plugin, provider, events, testAds) {
   await Promise.all(Object.entries(events).map(async ([format, event]) => {
     if (bound.has(event)) return bound.get(event);
     const registration = Promise.resolve().then(() => plugin.addListener(event, (payload) => {
+      const params = revenueParameters(provider, format, payload, testAds);
       // No retry: a rejected bridge Promise does not prove Firebase rejected the event.
       void Promise.resolve().then(() => FirebaseAnalytics.logEvent({
         name: 'bs_ad_revenue',
-        params: {
-          ...revenueParameters(provider, format, payload, testAds),
-          callback_id: createRequestId(),
-        },
+        params: { ...params, callback_id: createRequestId() },
       })).catch(() => console.warn('Ad revenue telemetry delivery failed'));
+      reportRevenue(provider, format, params, testAds);
     })).catch(() => {
       bound.delete(event);
       console.warn('Ad revenue telemetry listener unavailable');

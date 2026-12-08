@@ -36,13 +36,18 @@ function when() {
 
 const store = {
   verbosity: null,
-  localTransactions: [],
+  // What the store's receipts already hold; a case states it in the probe.
+  get localTransactions() {
+    return probe().localTransactions ?? [];
+  },
   register(products) {
     probe().registered.push(...products);
   },
   get(id) {
     const price = probe().prices[id];
-    return price === undefined ? null : { id, offers: [{ pricingPhases: [{ price }] }] };
+    // `priceMicros` and `currency` sit beside the display price in the plugin's
+    // pricing phase; a case that needs them states them per product.
+    return price === undefined ? null : { id, offers: [{ pricingPhases: [{ price, ...probe().phases?.[id] }] }] };
   },
   owned(id) {
     probe().ownedAsked.push(id);
@@ -58,8 +63,11 @@ const store = {
     probe().initializedWith.push(...platforms);
     return Promise.resolve(probe().initializeResult);
   },
-  order() {
-    return Promise.resolve(undefined);
+  // Resolves with nothing on success and with an error object on failure, the
+  // way the plugin does; a case sets `orderResult` to the error it needs.
+  order(offer) {
+    probe().ordered?.push(offer);
+    return Promise.resolve(probe().orderResult);
   },
   restorePurchases() {
     return Promise.resolve(undefined);

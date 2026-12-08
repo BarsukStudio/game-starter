@@ -303,8 +303,10 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
   if (meta) {
     check(sameAsTemplate('meta-app-events.js'), 'Meta App Events: module differs from the reviewed template.');
     check(sameAsTemplate('consent-signals.js'), 'Meta App Events: consent signals differ from the reviewed template.');
-    // The template bridge starts Meta through `nativeAdHooks.onAdMobReady`,
-    // which the game's platform entry sets (native-ad-hooks.js).
+    // The template bridge starts Meta through `nativeAdHooks.onAdMobReady`, and
+    // the template revenue collector and purchase adapter report value through
+    // `onAdRevenue` and `onPurchase`; the game's platform entry sets all three
+    // (native-ad-hooks.js).
     const sources = [];
     (function collect(dir) {
       for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
@@ -314,14 +316,20 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
       }
     })('src/js');
     const importsName = (module, name, suffix) => module.staticImports.some((entry) => entry.specifier?.endsWith(suffix) && entry.names.includes(name));
-    check(sources.some((module) => importsName(module, 'startMetaAppEvents', '/meta-app-events.js')
-      && importsName(module, 'nativeAdHooks', '/native-ad-hooks.js')
-      // The function itself, not its result: `startMetaAppEvents()` would start
-      // Meta before consent and leave the bridge a promise.
-      // A semicolon or the end of the file: a line end alone would let `()` on
-      // the next line call it.
-      && /\bnativeAdHooks\.onAdMobReady\s*=\s*startMetaAppEvents\s*(?:;|$)/.test(module.code)),
-    'Meta App Events: set nativeAdHooks.onAdMobReady = startMetaAppEvents in the platform entry.');
+    for (const [hook, name] of [
+      ['onAdMobReady', 'startMetaAppEvents'],
+      ['onAdRevenue', 'logMetaAdRevenue'],
+      ['onPurchase', 'logMetaPurchase'],
+    ]) {
+      check(sources.some((module) => importsName(module, name, '/meta-app-events.js')
+        && importsName(module, 'nativeAdHooks', '/native-ad-hooks.js')
+        // The function itself, not its result: `startMetaAppEvents()` would start
+        // Meta before consent and leave the bridge a promise.
+        // A semicolon or the end of the file: a line end alone would let `()` on
+        // the next line call it.
+        && new RegExp(`\\bnativeAdHooks\\.${hook}\\s*=\\s*${name}\\s*(?:;|$)`).test(module.code)),
+      `Meta App Events: set nativeAdHooks.${hook} = ${name} in the platform entry.`);
+    }
   }
 
   if (diagnostics) {

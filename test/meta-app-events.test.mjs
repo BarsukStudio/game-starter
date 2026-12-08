@@ -12,14 +12,16 @@ let serial = 0;
 
 async function fixture({ native = true, platform = 'android', signals = [{ gdprApplies: false }], init = () => Promise.resolve(),
   activate = () => Promise.resolve(), tracking = () => Promise.resolve(''), enable = () => Promise.resolve(),
-  disable = () => Promise.resolve() } = {}) {
+  disable = () => Promise.resolve(), purchase = () => Promise.resolve() } = {}) {
   const key = `__metaFixture${++serial}`;
   const calls = [];
+  const logged = [];
   const reads = [...signals];
   globalThis[key] = {
     plugin: {
       initAppEvents() { calls.push('init'); return init(); },
-      logEvent({ event }) { calls.push(event); return activate(); },
+      logEvent(options) { calls.push(options.event); logged.push(options); return activate(); },
+      logPurchase(options) { calls.push('purchase'); logged.push({ purchase: options }); return purchase(); },
       enableAdvertiserTracking() { calls.push('enable'); return enable(); },
       disableAdvertiserTracking() { calls.push('disable'); return disable(); },
     },
@@ -32,8 +34,10 @@ async function fixture({ native = true, platform = 'android', signals = [{ gdprA
     .replace("import { readIosTrackingStatus } from './ads/native-admob.js';", `const readIosTrackingStatus = () => globalThis.${key}.tracking();`)
     .replace("import { readConsentSignals, hasMetaConsent } from './consent-signals.js';", `import { readConsentSignals, hasMetaConsent } from ${JSON.stringify(consent)};`)
     .replace("import { isNative, nativePlatform } from './env.js';", `const isNative = ${native}; const nativePlatform = '${platform}';`)));
-  return { ...module, calls };
+  return { ...module, calls, logged };
 }
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 const warn = console.warn;
 test.before(() => { console.warn = () => {}; });
@@ -150,4 +154,118 @@ test('a failed Android launch event leaves the started SDK alone', async () => {
   assert.equal(await meta.startMetaAppEvents(), true);
   assert.equal(await meta.startMetaAppEvents(), true);
   assert.deepEqual(meta.calls, ['read', 'init', 'fb_mobile_activate_app']);
+});
+
+// Value signals: what Meta's value optimization reads, and only from a started SDK.
+const banner = { provider: 'admob', format: 'banner', amount: 0.0125, currency: 'USD' };
+const pack = { productId: 'store.pack', amount: 1.99, currency: 'EUR' };
+
+test('a started SDK logs ad revenue as AdImpression with value, currency and Meta ad type', async () => {
+  const meta = await fixture();
+  await meta.startMetaAppEvents();
+  meta.logMetaAdRevenue(banner);
+  meta.logMetaAdRevenue({ ...banner, format: 'rewarded' });
+  meta.logMetaAdRevenue({ ...banner, format: 'interstitial' });
+  await flush();
+  assert.deepEqual(meta.logged.slice(1), ['banner', 'rewarded_video', 'interstitial'].map((adType) => ({
+    event: 'AdImpression', valueToSum: 0.0125, currency: 'USD', params: { ad_type: adType },
+  })));
+});
+
+test('a started SDK logs a purchase with its amount, currency and product', async () => {
+  const meta = await fixture({ platform: 'ios' });
+  await meta.startMetaAppEvents();
+  meta.logMetaPurchase(pack);
+  await flush();
+  assert.deepEqual(meta.logged, [{ purchase: {
+    amount: 1.99, currency: 'EUR', params: { fb_content_id: 'store.pack', fb_content_type: 'product' },
+  } }]);
+});
+
+test('ad revenue before the start waits for it and follows the Android launch event', async () => {
+  const meta = await fixture();
+  meta.logMetaAdRevenue(banner);
+  assert.deepEqual(meta.calls, []);
+  await meta.startMetaAppEvents();
+  await flush();
+  assert.deepEqual(meta.calls, ['read', 'init', 'fb_mobile_activate_app', 'AdImpression']);
+});
+
+// The store runs apart from UMP: a purchase before the consent flow of this
+// launch must not ride a consent given later.
+test('a purchase before the start is asked for is dropped, not kept for it', async () => {
+  const meta = await fixture();
+  meta.logMetaPurchase(pack);
+  await meta.startMetaAppEvents();
+  await flush();
+  assert.deepEqual(meta.calls, ['read', 'init', 'fb_mobile_activate_app']);
+});
+
+test('a slow Android launch event neither holds the waiting events nor lets a newer one overtake them', async () => {
+  const meta = await fixture({ activate: () => new Promise(() => {}) });
+  meta.logMetaAdRevenue(banner);
+  const starting = meta.startMetaAppEvents();
+  await flush();
+  meta.logMetaAdRevenue({ ...banner, format: 'interstitial' });
+  await flush();
+  assert.deepEqual(meta.logged.map(({ event, params }) => params?.ad_type ?? event),
+    ['fb_mobile_activate_app', 'banner', 'interstitial']);
+  assert.equal(await starting, true);
+});
+
+test('an event during a pending start goes out once the start succeeds', async () => {
+  const meta = await fixture();
+  const starting = meta.startMetaAppEvents();
+  meta.logMetaPurchase(pack);
+  await starting;
+  await flush();
+  assert.deepEqual(meta.calls, ['read', 'init', 'fb_mobile_activate_app', 'purchase']);
+});
+
+test('a refusal drops the waiting events, and nothing waits for a later consent', async () => {
+  const meta = await fixture({ signals: [{}, { gdprApplies: false }] });
+  meta.logMetaAdRevenue(banner);
+  assert.equal(await meta.startMetaAppEvents(), false);
+  meta.logMetaPurchase(pack);
+  assert.equal(await meta.startMetaAppEvents(), true);
+  meta.logMetaAdRevenue(banner);
+  await flush();
+  assert.deepEqual(meta.calls, ['read', 'read', 'init', 'fb_mobile_activate_app', 'AdImpression']);
+});
+
+test('a failed start drops the waiting events too', async () => {
+  const meta = await fixture({ init: () => Promise.reject(Error('sdk')) });
+  meta.logMetaPurchase(pack);
+  assert.equal(await meta.startMetaAppEvents(), false);
+  await flush();
+  assert.deepEqual(meta.calls, ['read', 'init']);
+});
+
+test('only a bounded number of events waits for a start', async () => {
+  const meta = await fixture();
+  for (let i = 0; i < 25; i += 1) meta.logMetaAdRevenue(banner);
+  await meta.startMetaAppEvents();
+  await flush();
+  assert.equal(meta.calls.filter((call) => call === 'AdImpression').length, 20);
+});
+
+test('the web never logs a value event', async () => {
+  const meta = await fixture({ native: false });
+  meta.logMetaAdRevenue(banner);
+  meta.logMetaPurchase(pack);
+  await meta.startMetaAppEvents();
+  await flush();
+  assert.deepEqual(meta.calls, []);
+});
+
+test('a failed delivery is contained and does not stop the next event', async () => {
+  let fail = true;
+  const meta = await fixture({ platform: 'ios', purchase: () => (fail ? Promise.reject(Error('bridge')) : Promise.resolve()) });
+  await meta.startMetaAppEvents();
+  meta.logMetaPurchase(pack);
+  await flush();
+  fail = false;
+  meta.logMetaPurchase(pack);
+  await flush();
+  assert.deepEqual(meta.calls, ['read', 'tracking', 'init', 'purchase', 'purchase']);
 });

@@ -25,6 +25,7 @@ import {
 
 import { APP_CONFIG } from '../config.js';
 import { getNativeKey, isNative } from '../env.js';
+import { nativeAdHooks } from '../native-ad-hooks.js';
 
 // The plugin is an ES module that owns the CdvPurchase namespace, not a global
 // the page waits for, so it is imported once and kept. A failed import stays
@@ -38,11 +39,37 @@ let finishCoordinator = null;
 // Whether `store.initialize()` has answered.
 let offersReady = false;
 
+// Whether the store has delivered its first read of the player's purchases.
+let receiptsLoaded = false;
+
 // The store's own transactions, by id, from `approved` until they are settled.
 // Raw plugin objects on purpose: they carry `verify()` and `finish()`, and the
 // game holds them as opaque handles. Who *owns* one — which restore session was
 // running when it arrived — is the game's bookkeeping, not this map.
 const pendingTransactions = new Map();
+
+// Orders placed in this launch, for the purchase signal
+// (`nativeAdHooks.onPurchase`): by product id from the order until the store
+// approves its transaction, then by transaction id until the store confirms the
+// finish (and then null, so the id never claims again). A restore, a replay or
+// a purchase from another launch never enters, so one purchase cannot be
+// counted twice; the price of record is the offer the order was placed at,
+// because the catalogue can refresh before the finish. A purchase approved in
+// one launch and finished in the next is not reported.
+//
+// Open orders of one product are a list: an order that fails takes only itself
+// off, so an order still waiting for payment keeps its record. An approval takes
+// the order only while exactly one is open; with more (an order the store
+// dropped later, or a second attempt still in flight) it cannot tell which one
+// it pays for, so it reports nothing and clears them all rather than send
+// another order's price.
+const openOrders = new Map();
+const orderedTransactions = new Map();
+
+// A transaction this much older than the order is an earlier purchase of the
+// same product replayed, not the one just ordered. Wide, because the store
+// stamps the purchase with its own clock and the order is stamped by the device.
+const ORDER_CLOCK_MARGIN_MS = 10 * 60 * 1000;
 
 export async function loadNamespace() {
   if (!isNative) return null;
@@ -169,11 +196,53 @@ export function order(productId) {
   const product = getProduct(productId);
   const offer = product?.getOffer?.() ?? product?.offers?.[0];
   if (!offer) return;
+  const placed = rememberOrder(productId, offer);
   void store.order(offer).then((error) => {
+    // A cancelled or failed order must not claim the next transaction of its
+    // product, whichever transaction that turns out to be.
+    if (error && placed) forgetOrder(productId, placed);
     if (error && error.code !== namespace.ErrorCode.PAYMENT_CANCELLED) {
       console.warn('Purchase order failed', error);
     }
   });
+}
+
+// The offer price in the store's own units. An order without a readable one is
+// still placed and still takes its approval, but is never reported: a purchase
+// signal without its value is not one.
+//
+// Only once the store has read the player's purchases (`receiptsReady`), and
+// never for a transaction it already held at the order. What an earlier launch
+// left unfinished sits in that read: the plugin adds it to its receipts before
+// it reports them ready, but announces it as approved only after a delay, by
+// which time the player may have ordered the same product again.
+function rememberOrder(productId, offer) {
+  if (!receiptsLoaded) return null;
+  const phase = offer?.pricingPhases?.[0];
+  const amount = phase?.priceMicros / 1e6;
+  const currency = phase?.currency;
+  const priced = amount > 0 && Number.isFinite(amount) && typeof currency === 'string' && /^[A-Z]{3}$/.test(currency);
+  const known = new Set((namespace.store.localTransactions ?? [])
+    .filter((transaction) => getTransactionProductId(transaction) === productId)
+    .flatMap(transactionIdentities));
+  const placed = priced
+    ? { productId, amount, currency, known, orderedAt: Date.now() }
+    : { productId, amount: null, currency: null, known, orderedAt: Date.now() };
+  openOrders.set(productId, [...(openOrders.get(productId) ?? []), placed]);
+  return placed;
+}
+
+// Every id a transaction answers to. Google Play names one by its purchase
+// token until the payment arrives and by its order id after, so the token
+// (`purchaseId`) is what keeps a purchase that was waiting for payment known.
+function transactionIdentities(transaction) {
+  return [getTransactionDeliveryId(transaction), transaction?.purchaseId].filter(Boolean);
+}
+
+function forgetOrder(productId, placed) {
+  const remaining = (openOrders.get(productId) ?? []).filter((entry) => entry !== placed);
+  if (remaining.length) openOrders.set(productId, remaining);
+  else openOrders.delete(productId);
 }
 
 // Whether the store says this player owns the product.
@@ -237,6 +306,7 @@ export function finishTransaction(transaction) {
   });
   if (settled) {
     releasePendingTransaction(transaction);
+    reportOrderedPurchase(transaction);
     return Promise.resolve(transaction);
   }
   if (!finishCoordinator) {
@@ -247,8 +317,65 @@ export function finishTransaction(transaction) {
   // open and the store will replay it.
   return finishCoordinator.finish(transaction).then((finished) => {
     releasePendingTransaction(transaction);
+    reportOrderedPurchase(transaction);
     return finished;
   });
+}
+
+// The approval that belongs to an open order: the first transaction of the
+// ordered product, stamped no earlier than the order and not settled yet. A
+// settled one is a replay or a restore (StoreKit 2 re-emits finished
+// entitlements as approved, acknowledged, as Google Play does), and a
+// transaction without a purchase time cannot be told apart from one; neither is
+// reported. On the App Store the plugin marks what it hands over as restored —
+// unfinished purchases of an earlier launch included, which can arrive after
+// `initialize()` — with a boolean `isAcknowledged`, and leaves it unset on a
+// purchase this launch made, so a boolean there is never this order. A
+// transaction id claims once per launch, so a replay of a reported purchase
+// cannot take the next order.
+function claimOrder(transaction) {
+  const productId = getTransactionProductId(transaction);
+  const transactionId = getTransactionDeliveryId(transaction);
+  const open = openOrders.get(productId);
+  if (!open || !transactionId || orderedTransactions.has(transactionId)) return;
+  if (transaction.isAcknowledged === true || transaction.state === namespace.TransactionState.FINISHED) return;
+  if (getPlatform() === namespace.Platform.APPLE_APPSTORE && typeof transaction.isAcknowledged === 'boolean') return;
+  const placed = open[open.length - 1];
+  const identities = transactionIdentities(transaction);
+  if (open.some((entry) => identities.some((id) => entry.known.has(id)))) return;
+  const purchasedAt = transaction.purchaseDate?.getTime?.();
+  if (!Number.isFinite(purchasedAt) || purchasedAt < placed.orderedAt - ORDER_CLOCK_MARGIN_MS) return;
+  openOrders.delete(productId);
+  // Taken all the same when it cannot be reported (more than one open order,
+  // or no readable price), so this approval never reports another order's
+  // price; null means "claimed, nothing to report".
+  orderedTransactions.set(transactionId, open.length === 1 && placed.amount !== null ? placed : null);
+}
+
+// Once per ordered transaction, after the store confirmed it settled. The hook
+// is a measurement signal: it runs detached and its failure stays its own.
+function reportOrderedPurchase(transaction) {
+  const transactionId = getTransactionDeliveryId(transaction);
+  const placed = orderedTransactions.get(transactionId);
+  if (!placed) return;
+  orderedTransactions.set(transactionId, null);
+  if (getPlatform() === namespace.Platform.APPLE_APPSTORE && !isAppStoreProduction(transaction)) return;
+  const purchase = { productId: placed.productId, amount: placed.amount, currency: placed.currency };
+  void Promise.resolve().then(() => nativeAdHooks.onPurchase?.(purchase))
+    .catch((error) => console.warn('Purchase hook failed', error));
+}
+
+// StoreKit 2 signs every transaction, and the signed payload names the
+// environment it was made in: Sandbox (TestFlight included) and Xcode purchases
+// are not revenue. Only a payload that says Production counts; an unreadable one
+// is not reported. Google Play gives the app no such mark for license testers.
+function isAppStoreProduction(transaction) {
+  try {
+    const part = transaction.jwsRepresentation.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(part.padEnd(Math.ceil(part.length / 4) * 4, '='))).environment === 'Production';
+  } catch (_) {
+    return false;
+  }
 }
 
 // Whether the store's transport ever came up.
@@ -366,6 +493,7 @@ async function initializeStoreOnce(callbacks) {
   // flag while deciding what this event means, so a sync arriving before it was
   // set would decide on the previous answer.
   store.when().receiptsReady(() => {
+    receiptsLoaded = true;
     callbacks.onReceiptsReady?.();
     callbacks.onEntitlementMaybeChanged?.('receipts-ready');
   });
@@ -373,6 +501,7 @@ async function initializeStoreOnce(callbacks) {
   // not track still has to be verified — refusing to track it is a decision
   // about delivery, not about whether the store should look at the receipt.
   store.when().approved((transaction) => {
+    if (transaction) claimOrder(transaction);
     const tracked = trackApprovedTransaction(transaction);
     callbacks.onTransactionApproved?.(transaction, { tracked });
   });

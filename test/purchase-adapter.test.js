@@ -110,6 +110,9 @@ function freshProbe() {
     // What `store.initialize()` resolves. Empty is the clean startup, which is
     // the default because it is what the plugin answers when nothing went wrong.
     initializeResult: [],
+    phases: {},
+    ordered: [],
+    orderResult: undefined,
   };
   return globalThis.__storeProbe;
 }
@@ -399,4 +402,275 @@ test('missing transaction identity stays missing without invented delivery IDs',
   for (const transaction of [undefined, null, {}, { products: [], transactionId: ' ', isPending: 'true' }]) {
     assert.deepEqual(adapter.describeTransaction(transaction), { productId: '', transactionId: '', pending: false });
   }
+});
+
+// The purchase signal (`nativeAdHooks.onPurchase`): once per purchase ordered in
+// this launch, after the store confirmed the finish, at the price of the order.
+const hooksHref = pathToFileURL(path.join(here, '..', 'template', 'platform', 'native-ad-hooks.js')).href;
+const flushHooks = () => new Promise((resolve) => setImmediate(resolve));
+const jws = (environment) => `h.${Buffer.from(JSON.stringify({ environment })).toString('base64url')}.s`;
+
+async function orderingStore(storeKey) {
+  const { nativeAdHooks } = await import(hooksHref);
+  const purchases = [];
+  nativeAdHooks.onPurchase = (purchase) => { purchases.push(purchase); };
+  const { adapter, probe } = await startedStore(storeKey);
+  probe.subscriptions.receiptsReady();
+  const [, product] = entriesOf(storeKey)[0];
+  probe.prices[product.id] = '1,99 €';
+  probe.phases[product.id] = { priceMicros: 1990000, currency: 'EUR' };
+  const transaction = (id, extra = {}) => ({
+    products: [{ id: product.id }],
+    transactionId: id,
+    state: 'approved',
+    purchaseDate: new Date(),
+    jwsRepresentation: storeKey === 'ios' ? jws('Production') : undefined,
+    ...extra,
+  });
+  const approveAndFinish = async (tx) => {
+    probe.subscriptions.approved(tx);
+    await adapter.finishTransaction(tx);
+    await flushHooks();
+  };
+  return { adapter, probe, product, purchases, transaction, approveAndFinish, nativeAdHooks };
+}
+
+test.afterEach(async () => {
+  if (!runnable) return;
+  const { nativeAdHooks } = await import(hooksHref);
+  nativeAdHooks.onPurchase = null;
+});
+
+for (const storeKey of STORE_KEYS) {
+  test(`[${storeKey}] an ordered purchase is reported once, at the price it was ordered at`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    adapter.order(product.id);
+    await flushHooks();
+    // The catalogue refreshing before the finish does not change what was paid.
+    probe.phases[product.id] = { priceMicros: 2990000, currency: 'EUR' };
+    const tx = transaction('order-1');
+    probe.subscriptions.approved(tx);
+    assert.deepEqual(purchases, [], 'nothing before the store confirmed the finish');
+    await adapter.finishTransaction(tx);
+    await flushHooks();
+    await approveAndFinish(tx);
+    assert.deepEqual(purchases, [{ productId: product.id, amount: 1.99, currency: 'EUR' }]);
+  });
+
+  test(`[${storeKey}] a transaction nobody ordered in this launch is never reported`, needsHooks, async () => {
+    const { purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    await approveAndFinish(transaction('restored-1'));
+    assert.deepEqual(purchases, []);
+  });
+
+  test(`[${storeKey}] a cancelled order does not claim the next transaction of its product`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    probe.orderResult = { code: 6777006 };
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('replayed-1'));
+    assert.deepEqual(purchases, []);
+  });
+
+  test(`[${storeKey}] an earlier purchase replayed during an order is not the order`, needsHooks, async () => {
+    const { adapter, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('old-1', { purchaseDate: new Date(Date.now() - 60 * 60 * 1000) }));
+    await approveAndFinish(transaction('undated-1', { purchaseDate: undefined }));
+    assert.deepEqual(purchases, []);
+    await approveAndFinish(transaction('new-1'));
+    assert.deepEqual(purchases, [{ productId: product.id, amount: 1.99, currency: 'EUR' }]);
+  });
+
+  test(`[${storeKey}] a restore during an open order is not the order`, needsHooks, async () => {
+    const { adapter, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    adapter.order(product.id);
+    await flushHooks();
+    // Two minutes old, inside the clock margin, but already settled.
+    await approveAndFinish(transaction('restored-2', {
+      purchaseDate: new Date(Date.now() - 2 * 60 * 1000),
+      isAcknowledged: true,
+    }));
+    assert.deepEqual(purchases, []);
+    await approveAndFinish(transaction('new-2'));
+    assert.deepEqual(purchases, [{ productId: product.id, amount: 1.99, currency: 'EUR' }]);
+  });
+
+  test(`[${storeKey}] a replay of a reported purchase cannot take the next order`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('order-3'));
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('order-3'));
+    assert.equal(purchases.length, 1, 'the replay reports nothing');
+    await approveAndFinish(transaction('order-4'));
+    assert.equal(purchases.length, 2, 'the next order is still open for its own approval');
+  });
+
+  test(`[${storeKey}] a failed second attempt keeps the open order it did not place`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    adapter.order(product.id);
+    await flushHooks();
+    probe.orderResult = { code: 1 };
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('waited-1'));
+    assert.deepEqual(purchases, [{ productId: product.id, amount: 1.99, currency: 'EUR' }]);
+  });
+
+  test(`[${storeKey}] an order the store dropped does not lend its price to the next one`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    adapter.order(product.id);
+    await flushHooks();
+    // The first order resolved, but its payment never came and the store
+    // dropped it; the next order is at a new price.
+    probe.phases[product.id] = { priceMicros: 2990000, currency: 'EUR' };
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('next-1'));
+    assert.deepEqual(purchases, [], 'two open orders: which one this pays for is unknown');
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('next-2'));
+    assert.deepEqual(purchases, [{ productId: product.id, amount: 2.99, currency: 'EUR' }], 'the stale order is gone');
+  });
+
+  test(`[${storeKey}] an approval during a second attempt reports neither price`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    adapter.order(product.id);
+    await flushHooks();
+    probe.phases[product.id] = { priceMicros: 2990000, currency: 'EUR' };
+    let fail;
+    probe.orderResult = new Promise((resolve) => { fail = resolve; });
+    adapter.order(product.id);
+    // The first order's payment arrives before the second attempt has answered.
+    await approveAndFinish(transaction('waited-2'));
+    fail({ code: 1 });
+    await flushHooks();
+    assert.deepEqual(purchases, []);
+  });
+
+  test(`[${storeKey}] an unpriced order takes its approval without reporting an older price`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    adapter.order(product.id);
+    await flushHooks();
+    probe.phases[product.id] = {};
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('unpriced-2'));
+    assert.deepEqual(purchases, []);
+  });
+
+  test(`[${storeKey}] a held purchase that was waiting for payment stays known under its new id`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    // Google Play names a purchase by its token until the payment arrives.
+    probe.localTransactions = [transaction('token-1', { purchaseId: 'token-1', isPending: true, state: 'initiated' })];
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('GPA.order-1', { purchaseId: 'token-1', isAcknowledged: false }));
+    assert.deepEqual(purchases, []);
+  });
+
+  test(`[${storeKey}] an order placed before the store read the purchases is never reported`, needsHooks, async () => {
+    const { nativeAdHooks } = await import(hooksHref);
+    const purchases = [];
+    nativeAdHooks.onPurchase = (purchase) => { purchases.push(purchase); };
+    const { adapter, probe } = await startedStore(storeKey);
+    const [, product] = entriesOf(storeKey)[0];
+    probe.prices[product.id] = '1,99 €';
+    probe.phases[product.id] = { priceMicros: 1990000, currency: 'EUR' };
+    adapter.order(product.id);
+    await flushHooks();
+    probe.subscriptions.receiptsReady();
+    const tx = {
+      products: [{ id: product.id }], transactionId: 'early-1', state: 'approved', purchaseDate: new Date(),
+      jwsRepresentation: storeKey === 'ios' ? jws('Production') : undefined,
+    };
+    probe.subscriptions.approved(tx);
+    await adapter.finishTransaction(tx);
+    await flushHooks();
+    assert.equal(probe.ordered.length, 1, 'the order itself still goes to the store');
+    assert.deepEqual(purchases, []);
+  });
+
+  // The plugin holds an earlier launch's unfinished purchase in its receipts
+  // before it reports them ready, and announces it as approved only later.
+  test(`[${storeKey}] a purchase the store already held at the order is not the order`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    const held = transaction('held-1', { isAcknowledged: storeKey === 'ios' ? undefined : false });
+    probe.localTransactions = [held];
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(held);
+    assert.deepEqual(purchases, []);
+    await approveAndFinish(transaction('bought-2', { isAcknowledged: storeKey === 'ios' ? undefined : false }));
+    assert.deepEqual(purchases, [{ productId: product.id, amount: 1.99, currency: 'EUR' }]);
+  });
+
+  test(`[${storeKey}] an order without a readable price is never reported`, needsHooks, async () => {
+    const { adapter, probe, product, purchases, transaction, approveAndFinish } = await orderingStore(storeKey);
+    probe.phases[product.id] = { priceMicros: 1990000 };
+    adapter.order(product.id);
+    await flushHooks();
+    await approveAndFinish(transaction('unpriced-1'));
+    assert.deepEqual(purchases, []);
+    assert.equal(probe.ordered.length, 1, 'the order itself still goes to the store');
+  });
+
+  test(`[${storeKey}] a failing purchase hook is contained`, needsHooks, async () => {
+    const { adapter, probe, product, transaction, nativeAdHooks } = await orderingStore(storeKey);
+    nativeAdHooks.onPurchase = () => { throw new Error('hook'); };
+    const warn = console.warn;
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args);
+    try {
+      adapter.order(product.id);
+      await flushHooks();
+      const tx = transaction('order-2');
+      probe.subscriptions.approved(tx);
+      assert.equal(await adapter.finishTransaction(tx), tx, 'the finish still resolves');
+      await flushHooks();
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(warnings.map(([message]) => message), ['Purchase hook failed']);
+  });
+}
+
+// The plugin's StoreKit 2 path hands over what it restores, unfinished
+// purchases of an earlier launch included, with a boolean `isAcknowledged`, and
+// such a delivery can come after the store answered `initialize()`.
+test('[ios] an unfinished purchase of an earlier launch is not the open order', needsHooks, async () => {
+  const { adapter, product, purchases, transaction, approveAndFinish } = await orderingStore('ios');
+  adapter.order(product.id);
+  await flushHooks();
+  await approveAndFinish(transaction('unfinished-2', { isAcknowledged: false }));
+  assert.deepEqual(purchases, []);
+  await approveAndFinish(transaction('bought-1'));
+  assert.equal(purchases.length, 1);
+});
+
+test('[android] a fresh Play purchase reports with isAcknowledged false', needsHooks, async () => {
+  const { adapter, product, purchases, transaction, approveAndFinish } = await orderingStore('android');
+  adapter.order(product.id);
+  await flushHooks();
+  await approveAndFinish(transaction('play-1', { isAcknowledged: false }));
+  assert.equal(purchases.length, 1);
+});
+
+for (const [name, payload, reported] of [
+  ['Sandbox', jws('Sandbox'), false],
+  ['Xcode', jws('Xcode'), false],
+  ['an unreadable payload', 'not-a-jws', false],
+  ['no payload', undefined, false],
+  ['Production', jws('Production'), true],
+]) test(`[ios] an App Store purchase from ${name} is ${reported ? '' : 'not '}reported`, needsHooks, async () => {
+  const { adapter, product, purchases, transaction, approveAndFinish } = await orderingStore('ios');
+  adapter.order(product.id);
+  await flushHooks();
+  await approveAndFinish(transaction('env-1', { jwsRepresentation: payload }));
+  assert.equal(purchases.length, reported ? 1 : 0);
 });

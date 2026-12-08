@@ -450,8 +450,9 @@ handlers. Keep the real controller under test; do not replace it with a stub.
 ## 3a. Optional Meta App Events
 
 Meta needs the install and launch signal from the app to attribute and
-optimize app install campaigns. The opt-in module starts Meta's SDK only after
-consent, so the native setup below takes away every other way in. Not for the
+optimize app install campaigns, and ad revenue and purchases with their value to
+optimize for value. The opt-in module starts Meta's SDK only after consent, so
+the native setup below takes away every other way in. Not for the
 CAS variant, where CAS owns consent.
 
 ### Consent policy
@@ -482,7 +483,10 @@ Add the native ConsentSignals plugin as described in
 [Local startup and native consent](#local-startup-and-native-consent). In
 the game's platform entry (its bootstrap module, before the game module
 loads), import `nativeAdHooks` from `./native-ad-hooks.js` and
-`startMetaAppEvents`, and set `nativeAdHooks.onAdMobReady = startMetaAppEvents`.
+`startMetaAppEvents`, `logMetaAdRevenue` and `logMetaPurchase`, and set
+`nativeAdHooks.onAdMobReady = startMetaAppEvents`,
+`nativeAdHooks.onAdRevenue = logMetaAdRevenue` and
+`nativeAdHooks.onPurchase = logMetaPurchase`.
 The bridge calls it without
 awaiting right after the AdMob startup returns ready, and again after each
 AdMob recovery that returns ready: a retried consent flow may settle the
@@ -492,6 +496,48 @@ launch; a failed one may have stopped before either, so it must not start Meta.
 The Yandex and ad-free routes never run UMP and do not start Meta. On Android
 the module logs the launch event itself, because facebook-core drops its own
 while automatic logging is off. No controller method changes.
+
+### Value events
+
+Both reach Meta only from a started SDK. Events that arrive before the first
+start of the launch has answered wait in memory (20 at most), because the first
+banner can be paid before the start is asked for; a successful start sends them,
+a refusal or a failure drops them, and nothing waits after that answer, so
+nothing from a refused moment is sent after a later consent. Nothing is retried.
+
+- **Ad revenue.** The template revenue collector (`ads/ad-revenue.js`) calls
+  `onAdRevenue` for each production impression whose network reported revenue
+  above zero. Meta gets the standard `AdImpression` event with the amount as
+  `valueToSum`, the network's currency as `fb_currency`, and `ad_type`
+  (`banner`, `interstitial`, `rewarded_video`). Test ads and AdMob's zero for a
+  test bidding impression never reach it; `bs_ad_revenue` in Firebase is
+  unchanged.
+- **Purchases.** The template purchase adapter (`purchases/cdv-purchase.js`)
+  calls `onPurchase` once for a purchase the player ordered in this launch, after
+  the store confirmed its finish, at the offer price and currency the order was
+  placed at. Meta gets `fb_mobile_purchase` with `fb_content_id` (the store
+  product id) and `fb_content_type` `product`. Only orders placed after the
+  store's first read of the player's purchases (`receiptsReady`) count, and a
+  transaction the store already held at the order is never tied to it: what an
+  earlier launch left unfinished sits in that read but is announced as approved
+  only after a delay. An open order is tied to the first
+  unsettled approval of its product stamped no earlier than ten minutes before
+  the order; on the App Store an approval the plugin hands over as restored (a
+  boolean `isAcknowledged`, unfinished purchases of an earlier launch included)
+  is never tied. A cancelled or failed order takes only itself off. With more
+  than one open order of the product the approval cannot tell which one it pays
+  for: it reports nothing and clears them, so a wrong price is never sent. A
+  restore, a replay, a purchase approved in one launch and finished in the next,
+  and a purchase started outside the app (a Play promo code) are not reported. On the App Store only a
+  transaction whose signed payload says `Production` counts, so Sandbox,
+  TestFlight and Xcode purchases are left out; Google Play gives the app no mark
+  for license testers, so their purchases are reported. A game that diverges
+  from the template adapter must keep this rule or it counts restores as revenue.
+
+Automatic in-app purchase logging stays off with `AutoLogAppEventsEnabled` false
+on both platforms (pinned SDKs), so these purchases are not doubled. Coverage is
+the AdMob route after consent: the Yandex and `off` routes never start Meta and
+send neither.
 
 ### Android
 
@@ -556,7 +602,9 @@ Run the verifier; it detects the dependency or takes `--meta`, and it brings the
 ConsentSignals checks with it. Then, per platform on a device: a first launch
 outside the EEA sends Meta's activation; an EEA refusal sends nothing to Meta;
 an EEA acceptance sends it from that launch on; Events Manager shows the app's
-install and launch events. A Meta developer app in development mode may not
+install and launch events. With production ads, Test Events shows `AdImpression`
+with a value and currency; a real purchase shows `fb_mobile_purchase` with the
+offer price, and a restore shows nothing. A Meta developer app in development mode may not
 feed ads reporting; switching it to live is a separate owner decision.
 
 ## 4. Build, sync and verify

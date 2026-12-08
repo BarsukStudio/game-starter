@@ -9,7 +9,16 @@ the transport layer a game bundles, and `scripts/`, the build, sync and release
 scripts it runs under Node — plus `schemas/`, which states what a consumer's two
 config files must provide and is imported from this package rather than copied.
 
-Current contract: **0.8.0**; package: **0.1.0-alpha.56**.
+Current contract: **0.8.0**; package: **0.1.0-alpha.57**.
+Alpha.57 sends ad revenue and purchases to Meta App Events for value
+optimization. `native-ad-hooks.js` gains `onAdRevenue`, which the revenue
+collector calls for production impressions with revenue above zero, and
+`onPurchase`, which the purchase adapter calls once for a purchase ordered in
+this launch after the store confirmed its finish, at the order's offer price;
+App Store sandbox purchases, restores and replays never reach it. The Meta
+module adds `logMetaAdRevenue` and `logMetaPurchase` for those hooks, and the
+verifier requires a Meta game to set both (PLUGINS.md §3a). The controller API
+and the contract are unchanged.
 Alpha.56 takes the portal and native-routing work Muscle Clicker carried as
 template divergences. The Yandex Games adapter shares one `YaGames.init()`,
 sends Game Ready (`LoadingAPI.ready()`) once the game's `firstScreenReady`

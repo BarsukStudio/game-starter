@@ -26,8 +26,25 @@ import { isNative, nativePlatform } from './env.js';
 // only, which is enough because it is set on every launch. On iOS 17+ the
 // plugin's setters do nothing. An undecided or unreadable answer sets nothing and
 // leaves the SDK's own fallback.
+//
+// Ad revenue and purchases (`logMetaAdRevenue`, `logMetaPurchase`, set as
+// `nativeAdHooks.onAdRevenue` and `onPurchase`) are what value optimization
+// needs. They reach Meta only from a started SDK. The first banner can be paid
+// before the start has even been asked for, so ad revenue waits in memory, a
+// few events at most (a purchase only as below), until the first start of the
+// launch answers: a success sends them, a
+// refusal or a failure drops them, and nothing waits after that answer, so an
+// event from a refused moment never reaches Meta through a later consent. A
+// launch that never starts the SDK (the Yandex and `off` routes) drops them
+// too. Nothing is retried.
 let started = false;
 let pending = null;
+let answered = false;
+let waiting = [];
+const WAITING_LIMIT = 20;
+
+// Meta's own ad_type values; any other format name passes through unchanged.
+const META_AD_TYPES = { rewarded: 'rewarded_video' };
 
 export function startMetaAppEvents() {
   if (!isNative || started) return Promise.resolve(started);
@@ -37,18 +54,50 @@ export function startMetaAppEvents() {
 
 async function start() {
   try {
-    if (!hasMetaConsent(await readConsentSignals())) return false;
-    if (nativePlatform === 'ios') await passIosTrackingStatus();
-    await FacebookAnalytics.initAppEvents();
-    started = true;
-    // With automatic logging off, facebook-core drops its own launch event (the
-    // install ping still goes out), so Android logs it explicitly. FBSDKCoreKit
-    // already logs it as an explicit event; logging it again would double it.
-    if (nativePlatform === 'android') await FacebookAnalytics.logEvent({ event: 'fb_mobile_activate_app' });
+    if (hasMetaConsent(await readConsentSignals())) {
+      if (nativePlatform === 'ios') await passIosTrackingStatus();
+      await FacebookAnalytics.initAppEvents();
+      started = true;
+      // With automatic logging off, facebook-core drops its own launch event
+      // (the install ping still goes out), so Android logs it explicitly.
+      // FBSDKCoreKit already logs it as an explicit event; logging it again
+      // would double it. Dispatched, not awaited, together with the waiting
+      // events below: the bridge keeps the order, and a slow answer cannot hold
+      // them back or let a newer event overtake them.
+      if (nativePlatform === 'android') deliver({ event: 'fb_mobile_activate_app' });
+    }
   } catch (error) {
     console.warn('Meta App Events start failed', error);
   }
+  answered = true;
+  const ready = waiting;
+  waiting = [];
+  if (started) ready.forEach(deliver);
   return started;
+}
+
+export function logMetaAdRevenue({ format, amount, currency }) {
+  send({ event: 'AdImpression', valueToSum: amount, currency, params: { ad_type: META_AD_TYPES[format] ?? format } });
+}
+
+export function logMetaPurchase({ productId, amount, currency }) {
+  send({ purchase: true, amount, currency, params: { fb_content_id: productId, fb_content_type: 'product' } });
+}
+
+// A purchase waits only for a start already under way, which the consent flow
+// of this launch has preceded: the store runs apart from UMP, so a purchase
+// made before that flow is dropped rather than sent on a consent given later.
+// Ad revenue comes only from ads that flow already allowed.
+function send(event) {
+  if (!isNative) return;
+  if (started) deliver(event);
+  else if (!answered && (!event.purchase || pending) && waiting.length < WAITING_LIMIT) waiting.push(event);
+}
+
+function deliver({ purchase, ...event }) {
+  void Promise.resolve()
+    .then(() => (purchase ? FacebookAnalytics.logPurchase(event) : FacebookAnalytics.logEvent(event)))
+    .catch((error) => console.warn('Meta App Events delivery failed', error));
 }
 
 // A failed sync must not keep the SDK off: it would only lose the answer.

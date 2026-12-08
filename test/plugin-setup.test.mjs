@@ -1022,9 +1022,15 @@ function metaFixture(t) {
   for (const file of ['meta-app-events.js', 'consent-signals.js']) {
     app.write(`src/js/platform/${file}`, fs.readFileSync(new URL(`../template/platform/${file}`, import.meta.url), 'utf8'));
   }
-  app.write('src/js/platform/bootstrap.js', "import { nativeAdHooks } from './native-ad-hooks.js';\nimport { startMetaAppEvents } from './meta-app-events.js';\nnativeAdHooks.onAdMobReady = startMetaAppEvents;");
+  app.write('src/js/platform/bootstrap.js', metaEntry);
   return app;
 }
+
+const metaEntry = "import { nativeAdHooks } from './native-ad-hooks.js';\n"
+  + "import { startMetaAppEvents, logMetaAdRevenue, logMetaPurchase } from './meta-app-events.js';\n"
+  + 'nativeAdHooks.onAdMobReady = startMetaAppEvents;\n'
+  + 'nativeAdHooks.onAdRevenue = logMetaAdRevenue;\n'
+  + 'nativeAdHooks.onPurchase = logMetaPurchase;';
 
 test('Meta App Events passes with the template module, consent wiring and gated native setup', (t) => {
   assert.deepEqual(metaFixture(t).verify().errors, []);
@@ -1046,6 +1052,15 @@ test('Meta App Events rejects a drifted module or consent policy and a missing s
   assert.ok(errors.includes('Meta App Events: module differs from the reviewed template.'));
   assert.ok(errors.includes('Meta App Events: consent signals differ from the reviewed template.'));
   assert.ok(errors.includes('Meta App Events: set nativeAdHooks.onAdMobReady = startMetaAppEvents in the platform entry.'));
+});
+
+test('Meta App Events rejects an entry that leaves the value hooks unset', (t) => {
+  const app = metaFixture(t);
+  app.write('src/js/platform/bootstrap.js', "import { nativeAdHooks } from './native-ad-hooks.js';\nimport { startMetaAppEvents, logMetaAdRevenue } from './meta-app-events.js';\nnativeAdHooks.onAdMobReady = startMetaAppEvents;\nnativeAdHooks.onAdRevenue = logMetaAdRevenue();");
+  const errors = app.verify().errors;
+  assert.ok(errors.includes('Meta App Events: set nativeAdHooks.onAdRevenue = logMetaAdRevenue in the platform entry.'));
+  assert.ok(errors.includes('Meta App Events: set nativeAdHooks.onPurchase = logMetaPurchase in the platform entry.'));
+  assert.ok(!errors.includes('Meta App Events: set nativeAdHooks.onAdMobReady = startMetaAppEvents in the platform entry.'));
 });
 
 test('Meta App Events rejects a hook set to a call instead of the function', (t) => {
