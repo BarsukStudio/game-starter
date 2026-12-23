@@ -296,11 +296,10 @@ test('AdMob SDK pins reject stale or floating Android versions and stale iOS pod
 // CapApp-SPM package linked to App, remote packages pinned in App.xcodeproj and
 // resolved into the committed Package.resolved, Crashlytics run from SourcePackages.
 const spmResolved = 'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved';
-function spmFixture(t, { pins = {}, metaAdapter } = {}) {
-  const app = fixture(t);
+function spmFixture(t, { pins = {}, metaAdapter, app = fixture(t), extraPods = [] } = {}) {
   for (const file of ['ios/App/Podfile', 'ios/App/Podfile.lock', 'ios/App/Pods']) app.remove(file);
   const pods = ['CapacitorApp', 'CapacitorSplashScreen', 'CapacitorCommunityAdmob', 'CapacitorPluginYandexAds', 'CapacitorPluginCdvPurchase',
-    'CapacitorFirebaseAnalytics', 'CapacitorFirebaseApp', 'CapacitorFirebaseCrashlytics'];
+    'CapacitorFirebaseAnalytics', 'CapacitorFirebaseApp', 'CapacitorFirebaseCrashlytics', ...extraPods];
   app.write('ios/App/CapApp-SPM/Package.swift', `let package = Package(\n    name: "CapApp-SPM",\n    platforms: [.iOS(.v${manifest.ios.deploymentTarget.split('.')[0]})],\n`
     + `    targets: [.target(name: "CapApp-SPM", dependencies: [\n${pods.map((pod) => `        .product(name: "${pod}", package: "${pod}")`).join(',\n')}\n    ])]\n)\n`);
   const resolved = {
@@ -321,6 +320,7 @@ function spmFixture(t, { pins = {}, metaAdapter } = {}) {
   // A version pin only: the AdMob plugin links the Engine's product itself.
   objects.enginePackage = { isa: 'XCRemoteSwiftPackageReference', repositoryURL: 'https://github.com/webview-native-ui/engine',
     requirement: { kind: 'exactVersion', version: manifest.ios.dependencies['@webview-native-ui/engine'] } };
+  objects.project.packageReferences = ['capApp', 'enginePackage'];
   if (metaAdapter) {
     objects.metaPackage = { isa: 'XCRemoteSwiftPackageReference', repositoryURL: 'https://github.com/googleads/googleads-mobile-ios-mediation-meta',
       requirement: { kind: 'exactVersion', version: metaAdapter } };
@@ -379,6 +379,7 @@ test('a Swift Package Manager project pins the Engine exactly in App.xcodeproj',
   assert.deepEqual(accepted.verify().errors, []);
   for (const mutate of [
     (objects) => { delete objects.enginePackage; },
+    (objects) => { objects.project.packageReferences = ['capApp']; },
     (objects) => { objects.enginePackage.requirement = { kind: 'upToNextMajorVersion', minimumVersion: engineVersion }; },
     (objects) => { objects.enginePackage.requirement = { kind: 'exactVersion', version: '1.1.0' }; },
     (objects) => { objects.enginePackage.repositoryURL = 'https://github.com/someone-else/engine'; },
@@ -427,16 +428,6 @@ test('a CocoaPods project does not need -ObjC in App, its xcconfig passes it', (
   app.project.objects.appDebug.buildSettings.OTHER_LDFLAGS = ['$(inherited)', '-weak_framework', 'SwiftUICore'];
   app.write('ios/App/App.xcodeproj/project.pbxproj', app.project);
   assert.deepEqual(app.verify().errors, []);
-});
-
-test('Meta App Events on Swift Package Manager needs its own reviewed pin', (t) => {
-  // Neither the pod's version in the lock nor an absent pin may stand in for the reviewed one.
-  for (const pins of [{ 'facebook-ios-sdk': manifest.metaAppEvents.iosSdkVersion }, {}]) {
-    const app = spmFixture(t, { pins });
-    const errors = verifyPluginSetup({ root: app.directory, targets: ['ios'], diagnostics: true, meta: true, run: (command, args, options) => command === 'plutil'
-      ? { status: 0, stdout: fs.readFileSync(args.at(-1), 'utf8') } : spawnSync(command, args, options) }).errors;
-    assert.ok(errors.some((error) => error.includes('FBSDKCoreKit must resolve to')), errors.join('\n'));
-  }
 });
 
 test('the Meta mediation package must be pinned exactly and linked to App', (t) => {
@@ -930,6 +921,57 @@ for (const [phase, id, message] of [
   assert.ok(app.verify().errors.some(error => error.includes(message)));
 });
 
+// A scene delegate that builds the window itself bypasses the storyboard's controller.
+test('native consent rejects a scene delegate that builds the plain Capacitor controller', (t) => {
+  for (const [controller, rejected] of [['CAPBridgeViewController', true], ['CAPBridgeViewController.init', true], ['GameBridgeViewController', false]]) {
+    const app = consentFixture(t);
+    app.project.objects.sources.files.push('sceneBuild');
+    app.project.objects.sceneBuild = { fileRef: 'sceneRef' };
+    app.project.objects.sceneRef = { path: 'SceneDelegate.swift' };
+    app.write('ios/App/App.xcodeproj/project.pbxproj', app.project);
+    app.write('ios/App/App/SceneDelegate.swift', `// CAPBridgeViewController()\nwindow?.rootViewController = ${controller}()`);
+    assert.equal(app.verify().errors.some(error => error.includes('SceneDelegate must create')), rejected, controller);
+  }
+});
+
+test('a declared Remote Config plugin must be pinned and registered on both platforms', (t) => {
+  const name = '@capacitor-firebase/remote-config';
+  const version = manifest.remoteConfig.dependencies[name];
+  const install = (app, pin = version) => {
+    const pkg = app.read('package.json');
+    pkg.dependencies[name] = pin;
+    app.write('package.json', pkg);
+    const lock = app.read('package-lock.json');
+    lock.packages[''] = pkg;
+    lock.packages[`node_modules/${name}`] = { version: pin, resolved: pin, integrity: 'fixture-remote-config' };
+    app.write('package-lock.json', lock);
+    app.write('node_modules/.package-lock.json', lock);
+    app.write(`node_modules/${name}/package.json`, { name, version: pin });
+  };
+  const register = (app) => {
+    app.append('android/app/capacitor.build.gradle', "\nimplementation project(':capacitor-firebase-remote-config')");
+    app.write('android/app/src/main/assets/capacitor.plugins.json', [...app.read('android/app/src/main/assets/capacitor.plugins.json'), { pkg: name }]);
+    const config = app.read('ios/App/App/capacitor.config.json');
+    config.packageClassList.push('FirebaseRemoteConfigPlugin');
+    app.write('ios/App/App/capacitor.config.json', config);
+  };
+  const ready = fixture(t);
+  install(ready); register(ready);
+  assert.deepEqual(spmFixture(t, { app: ready, extraPods: ['CapacitorFirebaseRemoteConfig'] }).verify().errors, []);
+
+  const unsynced = fixture(t);
+  install(unsynced);
+  const errors = spmFixture(t, { app: unsynced }).verify().errors;
+  for (const expected of ['CapacitorFirebaseRemoteConfig missing from CapApp-SPM/Package.swift', 'FirebaseRemoteConfigPlugin missing from generated']) {
+    assert.ok(errors.some((error) => error.includes(expected)), errors.join('\n'));
+  }
+  assert.ok(errors.some((error) => error.startsWith('Android') && error.includes('remote-config')), errors.join('\n'));
+
+  const drifted = fixture(t);
+  install(drifted, '8.0.0'); register(drifted);
+  assert.ok(drifted.verify().errors.some((error) => error.includes(`${name}: dependencies must pin ${version}`)));
+});
+
 test('native consent rejects missing privacy reason and wrong initial controller', (t) => {
   const app = consentFixture(t);
   app.write('ios/App/App/PrivacyInfo.xcprivacy', { NSPrivacyAccessedAPITypes: [] });
@@ -991,6 +1033,7 @@ const metaAndroidManifest = `<manifest xmlns:android="http://schemas.android.com
 <meta-data android:name="com.facebook.sdk.AutoLogAppEventsEnabled" android:value="false" />
 <provider android:name="com.facebook.internal.FacebookInitProvider" android:authorities="\${applicationId}.FacebookInitProvider" tools:node="remove" />
 </application></manifest>`;
+const metaStrings = (token) => `<resources>\n<string name="facebook_app_id">1</string>\n<string name="facebook_client_token">${token}</string>\n</resources>`;
 const metaInfo = { UIMainStoryboardFile: 'Main', FacebookAppID: '1', FacebookClientToken: 'token',
   FacebookAutoInitEnabled: false, FacebookAutoLogAppEventsEnabled: false };
 
@@ -1010,6 +1053,7 @@ function metaFixture(t) {
   const registry = app.read('android/app/src/main/assets/capacitor.plugins.json');
   app.write('android/app/src/main/assets/capacitor.plugins.json', [...registry, { pkg: metaPackage }]);
   app.write('android/app/src/main/AndroidManifest.xml', metaAndroidManifest);
+  app.write('android/app/src/main/res/values/strings.xml', metaStrings('token'));
   app.append('ios/App/Podfile', "\npod 'CapgoCapacitorFacebookAnalytics'");
   const podLock = fs.readFileSync(path.join(app.directory, 'ios/App/Podfile.lock'), 'utf8')
     + `  - CapgoCapacitorFacebookAnalytics (${version}):\n  - FBSDKCoreKit (${manifest.metaAppEvents.iosSdkVersion}):\n`;
@@ -1025,6 +1069,28 @@ function metaFixture(t) {
   app.write('src/js/platform/bootstrap.js', metaEntry);
   return app;
 }
+
+function metaSpmFixture(t, { resolved = manifest.metaAppEvents.iosSpmVersion, requirement } = {}) {
+  const app = spmFixture(t, { app: metaFixture(t), extraPods: ['CapgoCapacitorFacebookAnalytics'], pins: resolved ? { 'facebook-ios-sdk': resolved } : {} });
+  app.objects.facebookPackage = { isa: 'XCRemoteSwiftPackageReference', repositoryURL: 'https://github.com/facebook/facebook-ios-sdk',
+    requirement: requirement ?? { kind: 'exactVersion', version: manifest.metaAppEvents.iosSpmVersion } };
+  app.objects.project.packageReferences.push('facebookPackage');
+  app.save();
+  return app;
+}
+
+test('Meta App Events passes on Swift Package Manager with its reviewed pin', (t) => {
+  assert.deepEqual(metaSpmFixture(t).verify().errors, []);
+});
+
+test('Meta App Events on Swift Package Manager rejects a drifted, missing or floating SDK pin', (t) => {
+  for (const resolved of [manifest.metaAppEvents.iosSdkVersion, '19.1.0', null]) {
+    const errors = metaSpmFixture(t, { resolved }).verify().errors;
+    assert.ok(errors.some((error) => error.includes('FBSDKCoreKit must resolve to')), errors.join('\n'));
+  }
+  const floating = metaSpmFixture(t, { requirement: { kind: 'upToNextMajorVersion', minimumVersion: manifest.metaAppEvents.iosSpmVersion } }).verify().errors;
+  assert.ok(floating.some((error) => error.includes('facebook-ios-sdk must be pinned exactly')), floating.join('\n'));
+});
 
 const metaEntry = "import { nativeAdHooks } from './native-ad-hooks.js';\n"
   + "import { startMetaAppEvents, logMetaAdRevenue, logMetaPurchase } from './meta-app-events.js';\n"
@@ -1091,6 +1157,14 @@ for (const [name, edit, message] of [
   const app = metaFixture(t);
   app.write('android/app/src/main/AndroidManifest.xml', edit(metaAndroidManifest));
   assert.ok(app.verify().errors.some(error => error.startsWith('Meta Android') && error.includes(message)));
+});
+
+test('Meta Android rejects an empty or absent client token resource', (t) => {
+  for (const strings of [metaStrings(''), metaStrings(' '), '<resources><string name="facebook_app_id">1</string></resources>']) {
+    const app = metaFixture(t);
+    app.write('android/app/src/main/res/values/strings.xml', strings);
+    assert.deepEqual(app.verify().errors, ['Meta Android: com.facebook.sdk.ClientToken is missing.']);
+  }
 });
 
 test('Meta Android rejects an overridden SDK version', (t) => {

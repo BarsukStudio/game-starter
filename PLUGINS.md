@@ -19,6 +19,7 @@ generic installer for arbitrary Xcode projects, Kotlin DSL, SPM or Electron/Taur
 | `ios.dependencies`, `ios.devDependencies` | iOS target |
 | `diagnostics.dependencies` | Optional Firebase diagnostics: Crashlytics and app configuration; Analytics belongs to `platform.dependencies` |
 | `metaAppEvents.dependencies` | Optional Meta App Events for paid acquisition; AdMob/Yandex variant only |
+| `remoteConfig.dependencies` | Optional Firebase Remote Config, for a game that routes its native ad network through it (`nativeAdHooks.resolveNativeAdProvider`) |
 
 The current bridge imports the app-shell and ad adapters; even web builds of
 this template must resolve their npm packages. Disabling ads or providing an
@@ -582,7 +583,14 @@ Add to `Info.plist`: `FacebookAppID`, `FacebookClientToken`,
 `FacebookDisplayName`, and `FacebookAutoInitEnabled` and
 `FacebookAutoLogAppEventsEnabled` set to `false`. Do not call
 `ApplicationDelegate.shared` from `AppDelegate`: the module initializes the SDK
-itself. `cap sync ios` resolves FBSDKCoreKit to `metaAppEvents.iosSdkVersion`.
+itself. With CocoaPods `cap sync ios` resolves FBSDKCoreKit to
+`metaAppEvents.iosSdkVersion`. Under Swift Package Manager the plugin asks for
+the SDK with an open `from:` range, so add
+`https://github.com/facebook/facebook-ios-sdk` to `App.xcodeproj` at exactly
+`metaAppEvents.iosSpmVersion`, without products: the plugin links them. The
+ConsentSignals plugin registers in the storyboard's controller subclass; a
+`SceneDelegate` that builds the window itself must create that subclass, not
+`CAPBridgeViewController`.
 Meta's SKAdNetwork identifiers belong in `SKAdNetworkItems`; the AdMob list
 usually carries them already.
 

@@ -70,7 +70,13 @@
       "@capgo/capacitor-facebook-analytics": "8.1.22"
     },
     "androidSdkVersion": "19.0.1",
-    "iosSdkVersion": "19.0.0"
+    "iosSdkVersion": "19.0.0",
+    "iosSpmVersion": "19.0.1"
+  },
+  "remoteConfig": {
+    "dependencies": {
+      "@capacitor-firebase/remote-config": "8.6.0"
+    }
   },
   "localArchives": {
     "@barsuk/capacitor-cas": {
