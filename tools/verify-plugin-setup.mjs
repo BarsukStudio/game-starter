@@ -23,6 +23,11 @@ const firebasePlugins = {
 };
 const metaPackage = '@capgo/capacitor-facebook-analytics';
 const metaPlugin = ['CapgoCapacitorFacebookAnalytics', 'FacebookAnalyticsPlugin'];
+// A game that routes its native ad network through Remote Config adds this
+// plugin. The route falls back to the locale rule, so an unregistered plugin
+// shows no error of its own.
+const remoteConfigPackage = '@capacitor-firebase/remote-config';
+const remoteConfigPlugin = ['CapacitorFirebaseRemoteConfig', 'FirebaseRemoteConfigPlugin'];
 // Firebase Performance left the platform in alpha.30: its data went unread, and
 // removing an optional SDK lets its effect on ANRs be measured. Each setting is
 // checked in the file that owns it, with comments stripped, so a note about the
@@ -156,6 +161,7 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
   meta ||= Boolean(declared[metaPackage]);
   check(!cas || !meta, 'Meta App Events: the opt-in module reads UMP choices; CAS owns consent in its variant.');
   consent ||= meta;
+  const remoteConfig = Boolean(declared[remoteConfigPackage]);
   function performanceLeftovers(entries) {
     for (const [file, source, pattern] of entries) {
       const found = String(source).match(pattern)?.[0]?.trim();
@@ -169,6 +175,7 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
   const groups = [manifest.platform, ...targets.filter((target) => target !== 'web').map((target) => manifest[target])];
   if (diagnostics) groups.push(manifest.diagnostics);
   if (meta) groups.push(manifest.metaAppEvents);
+  if (remoteConfig) groups.push(manifest.remoteConfig);
   for (const section of ['dependencies', 'devDependencies']) {
     const expected = Object.assign({}, ...groups.map((group) => group[section]));
     if (cas && section === 'dependencies') {
@@ -194,7 +201,7 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
         && installed?.version === entry.version && actual.version === entry.version, `${name}: installed metadata differs from package-lock.json; reinstall the declared dependencies.`);
     }
   }
-  const plugins = { ...nativePlugins, '@capacitor-firebase/analytics': firebasePlugins['@capacitor-firebase/analytics'], ...(diagnostics ? firebasePlugins : {}), ...(meta ? { [metaPackage]: metaPlugin } : {}) };
+  const plugins = { ...nativePlugins, '@capacitor-firebase/analytics': firebasePlugins['@capacitor-firebase/analytics'], ...(diagnostics ? firebasePlugins : {}), ...(meta ? { [metaPackage]: metaPlugin } : {}), ...(remoteConfig ? { [remoteConfigPackage]: remoteConfigPlugin } : {}) };
   if (cas) {
     for (const name of manifest.advertising.cas.replaces) {
       delete plugins[name];
@@ -448,7 +455,11 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
         check(metaData(key)?.includes('android:value="false"') === true, `Meta Android: ${key} must be false.`);
       }
       for (const key of ['com.facebook.sdk.ApplicationId', 'com.facebook.sdk.ClientToken']) {
-        check(/android:value="[^"]+"/.test(metaData(key) ?? ''), `Meta Android: ${key} is missing.`);
+        const value = metaData(key)?.match(/android:value="([^"]+)"/)?.[1] ?? '';
+        // An empty string resource builds and ships, and the SDK then fails at its start.
+        const resource = value.match(/^@string\/(\w+)$/)?.[1];
+        check(resource ? new RegExp(`<string name="${resource}"[^>]*>\\s*[^<\\s]`).test(xml('android/app/src/main/res/values/strings.xml')) : Boolean(value),
+          `Meta Android: ${key} is missing.`);
       }
       check(!/\bfacebookSdkVersion\b/.test(variables) || new RegExp(`^\\s*facebookSdkVersion\\s*=\\s*['"]${escape(manifest.metaAppEvents.androidSdkVersion)}['"]`, 'm').test(variables),
         `Meta Android: facebookSdkVersion must stay ${manifest.metaAppEvents.androidSdkVersion}.`);
@@ -604,19 +615,20 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
       return dependency?.productName === productName && packageMatches(objects[dependency.package])
         && frameworkFiles.some((file) => file?.productRef === id);
     });
+    // Some plugins require an SDK with an open `from:` range. A committed
+    // Package.resolved keeps the pin only until the next clean resolve; an exact
+    // reference in App.xcodeproj is what holds it.
+    const pinsExactly = (url, version) => Boolean(version) && (projectObject?.packageReferences ?? []).map((id) => objects[id]).some((object) => object?.isa === 'XCRemoteSwiftPackageReference'
+      && String(object.repositoryURL ?? '').toLowerCase().replace(/\.git$/, '') === url
+      && object.requirement?.kind === 'exactVersion' && object.requirement.version === version);
     const remotePackage = (repository) => Object.values(objects).find((object) => object.isa === 'XCRemoteSwiftPackageReference'
       && String(object.repositoryURL ?? '').replace(/\.git$/, '').endsWith(`/${repository}`));
     if (spm) {
       check(linksProduct('CapApp-SPM', (pkg) => pkg?.isa === 'XCLocalSwiftPackageReference' && pkg.relativePath === 'CapApp-SPM'),
         "iOS: link the CapApp-SPM package product to target 'App' (Frameworks).");
       if (!cas) {
-        // The AdMob plugin requires the Engine with an open `from:` range. A committed
-        // Package.resolved keeps the pin only until the next clean resolve; the
-        // exact reference in App.xcodeproj is what holds it.
         const engineVersion = manifest.ios.dependencies['@webview-native-ui/engine'];
-        const engine = Object.values(objects).find((object) => object.isa === 'XCRemoteSwiftPackageReference'
-          && String(object.repositoryURL ?? '').toLowerCase().replace(/\.git$/, '') === 'https://github.com/webview-native-ui/engine');
-        check(engine?.requirement?.kind === 'exactVersion' && engine.requirement.version === engineVersion,
+        check(pinsExactly('https://github.com/webview-native-ui/engine', engineVersion),
           `iOS: WebViewNativeUIEngine must be pinned exactly (${engineVersion}) as a package reference in App.xcodeproj under Swift Package Manager; the AdMob plugin's open range resolves to the newest tag otherwise.`);
       }
     }
@@ -679,6 +691,12 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
         && new RegExp(`class ${escape(controllerClass ?? '')}\\s*:\\s*CAPBridgeViewController\\s*\\{\\s*override func capacitorDidLoad\\(\\)\\s*\\{\\s*bridge\\?\\.registerPluginInstance\\(ConsentSignalsPlugin\\(\\)\\)`).test(source),
         'iOS consent: initial storyboard controller must register ConsentSignalsPlugin in capacitorDidLoad.');
       check(included('PBXResourcesBuildPhase', 'Main.storyboard'), 'iOS consent: Main.storyboard must be in App Resources.');
+      // A scene delegate that builds its own controller replaces the storyboard's,
+      // so the plugin registers only when it builds the registering subclass.
+      if (included('PBXSourcesBuildPhase', 'SceneDelegate.swift')) {
+        check(!/\bCAPBridgeViewController\s*(?:\.\s*init\s*)?\(/.test(code(read('ios/App/App/SceneDelegate.swift'))),
+          'iOS consent: SceneDelegate must create the storyboard controller class that registers ConsentSignalsPlugin, not CAPBridgeViewController.');
+      }
       const privacy = plist('ios/App/App/PrivacyInfo.xcprivacy');
       check(privacy.NSPrivacyAccessedAPITypes?.some((entry) => entry.NSPrivacyAccessedAPIType === 'NSPrivacyAccessedAPICategoryUserDefaults'
         && entry.NSPrivacyAccessedAPITypeReasons?.includes('CA92.1')) === true,
@@ -698,7 +716,11 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
       check(!/\bApplicationDelegate\.shared\b/.test(code(read('ios/App/App/AppDelegate.swift'))),
         'Meta iOS: AppDelegate must not initialize the Meta SDK.');
       check(resolves('FBSDKCoreKit', 'facebook-ios-sdk', manifest.metaAppEvents.iosSdkVersion, manifest.metaAppEvents.iosSpmVersion),
-        `Meta iOS: FBSDKCoreKit must resolve to ${spm ? manifest.metaAppEvents.iosSpmVersion ?? 'a reviewed SwiftPM pin (metaAppEvents.iosSpmVersion is not set)' : manifest.metaAppEvents.iosSdkVersion}.`);
+        `Meta iOS: FBSDKCoreKit must resolve to ${spm ? manifest.metaAppEvents.iosSpmVersion : manifest.metaAppEvents.iosSdkVersion}.`);
+      if (spm) {
+        check(pinsExactly('https://github.com/facebook/facebook-ios-sdk', manifest.metaAppEvents.iosSpmVersion),
+          `Meta iOS: facebook-ios-sdk must be pinned exactly (${manifest.metaAppEvents.iosSpmVersion}) as a package reference in App.xcodeproj under Swift Package Manager; the plugin's open range resolves to the newest tag otherwise.`);
+      }
     }
 
     if (diagnostics) {

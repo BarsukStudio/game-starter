@@ -9,7 +9,15 @@ the transport layer a game bundles, and `scripts/`, the build, sync and release
 scripts it runs under Node — plus `schemas/`, which states what a consumer's two
 config files must provide and is imported from this package rather than copied.
 
-Current contract: **0.8.0**; package: **0.1.0-alpha.57.2**.
+Current contract: **0.8.0**; package: **0.1.0-alpha.57.3**.
+Alpha.57.3 lets a Swift Package Manager game adopt Meta App Events: the manifest
+gains the reviewed `metaAppEvents.iosSpmVersion`, and the verifier requires it
+as the resolved version and as an exact package reference, and rejects an empty
+client token resource on Android. A game that declares
+`@capacitor-firebase/remote-config` now has that plugin's pin and native
+registration checked, and a `SceneDelegate` that would bypass the
+ConsentSignals registration fails. Template files and the contract are
+unchanged.
 Alpha.57 sends ad revenue and purchases to Meta App Events for value
 optimization. `native-ad-hooks.js` gains `onAdRevenue`, which the revenue
 collector calls for production impressions with revenue above zero, and
