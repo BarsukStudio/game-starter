@@ -392,7 +392,8 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
     for (const name of Object.keys(plugins)) {
       const project = name.replace(/^@/, '').replace('/', '-');
       check(new RegExp(`implementation\\s+project\\(['"]:${escape(project)}['"]\\)`).test(generated), `Android: ${name} missing from generated dependencies; run cap:sync:android.`);
-      check(Array.isArray(registry) && registry.some((plugin) => plugin.pkg === name), `Android: ${name} missing from the generated plugin registry.`);
+      // Capacitor loads the plugin by its class; an entry without one throws at startup.
+      check(Array.isArray(registry) && registry.some((plugin) => plugin.pkg === name && plugin.classpath), `Android: ${name} missing from the generated plugin registry.`);
     }
     if (cas) {
       check(Array.isArray(registry) && !registry.some(plugin => manifest.advertising.cas.replaces.includes(plugin.pkg)), 'CAS Android: legacy native bridges remain registered; sync the selected stack.');
@@ -556,6 +557,10 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
     if (spm) {
       check(new RegExp(`platforms:\\s*\\[\\.iOS\\(\\.v${escape(manifest.ios.deploymentTarget.split('.')[0])}\\)\\]`).test(spmManifest),
         `iOS: CapApp-SPM deployment target must be ${manifest.ios.deploymentTarget}; sync iOS.`);
+      // SwiftPM takes the bridge from this package, not from the npm @capacitor/ios sources.
+      const capacitor = manifest.ios.dependencies['@capacitor/ios'];
+      check(new RegExp(`capacitor-swift-pm\\.git",\\s*exact:\\s*"${escape(capacitor)}"`).test(read('ios/App/CapApp-SPM/Package.swift')) && spmPins['capacitor-swift-pm'] === capacitor,
+        `iOS: capacitor-swift-pm must be pinned and resolve to ${capacitor}; sync iOS and resolve packages.`);
     } else {
       check(podLock === read('ios/App/Pods/Manifest.lock'), 'iOS: Pods are out of sync with Podfile.lock.');
       check(new RegExp(`platform\\s*:ios,\\s*['"]${escape(manifest.ios.deploymentTarget)}['"]`).test(podfile), `iOS: Podfile deployment target must be ${manifest.ios.deploymentTarget}.`);

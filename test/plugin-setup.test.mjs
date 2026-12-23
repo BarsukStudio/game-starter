@@ -71,7 +71,7 @@ implementation "com.google.firebase:firebase-crashlytics-ndk:$firebaseCrashlytic
 `);
   write('android/app/capacitor.build.gradle', Object.keys(plugins).map((name) => `implementation project(':${name.replace(/^@/, '').replace('/', '-')}')`).join('\n'));
   write('android/capacitor.settings.gradle', Object.keys(plugins).map((name) => `include ':${name.replace(/^@/, '').replace('/', '-')}'`).join('\n'));
-  write('android/app/src/main/assets/capacitor.plugins.json', Object.keys(plugins).map((pkg) => ({ pkg })));
+  write('android/app/src/main/assets/capacitor.plugins.json', Object.keys(plugins).map((pkg) => ({ pkg, classpath: `fixture.${pkg}` })));
   write('android/app/src/main/AndroidManifest.xml', '<manifest><application/></manifest>');
   write('android/app/src/main/java/test/example/ExternalLinksPlugin.java', externalLinksPlugin);
   write('android/app/src/main/java/test/example/MainActivity.java',
@@ -161,7 +161,7 @@ function casFixture(t) {
     })),
   };
   app.write('android/app/capacitor.build.gradle', Object.keys(plugins).map(name => `implementation project(':${name.replace(/^@/, '').replace('/', '-')}')`).join('\n'));
-  app.write('android/app/src/main/assets/capacitor.plugins.json', Object.keys(plugins).map(pkg => ({ pkg })));
+  app.write('android/app/src/main/assets/capacitor.plugins.json', Object.keys(plugins).map(pkg => ({ pkg, classpath: `fixture.${pkg}` })));
   app.write('android/build.gradle', Object.entries({ ...manifest.android.classpaths, ...manifest.diagnostics.androidClasspaths,
     'com.cleveradssolutions:gradle-plugin': manifest.advertising.cas.sdkVersion }).map(([name, version]) => `classpath '${name}:${version}'`).join('\n'));
   app.write('android/app/build.gradle', `applicationId 'test.example'
@@ -301,8 +301,10 @@ function spmFixture(t, { pins = {}, metaAdapter, app = fixture(t), extraPods = [
   const pods = ['CapacitorApp', 'CapacitorSplashScreen', 'CapacitorCommunityAdmob', 'CapacitorPluginYandexAds', 'CapacitorPluginCdvPurchase',
     'CapacitorFirebaseAnalytics', 'CapacitorFirebaseApp', 'CapacitorFirebaseCrashlytics', ...extraPods];
   app.write('ios/App/CapApp-SPM/Package.swift', `let package = Package(\n    name: "CapApp-SPM",\n    platforms: [.iOS(.v${manifest.ios.deploymentTarget.split('.')[0]})],\n`
+    + `    dependencies: [.package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", exact: "${manifest.ios.dependencies['@capacitor/ios']}")],\n`
     + `    targets: [.target(name: "CapApp-SPM", dependencies: [\n${pods.map((pod) => `        .product(name: "${pod}", package: "${pod}")`).join(',\n')}\n    ])]\n)\n`);
   const resolved = {
+    'capacitor-swift-pm': manifest.ios.dependencies['@capacitor/ios'],
     'swift-package-manager-google-mobile-ads': manifest.advertising.admob.iosSdkVersion,
     engine: manifest.ios.dependencies['@webview-native-ui/engine'],
     'firebase-ios-sdk': manifest.diagnostics.iosSpmVersion,
@@ -352,6 +354,23 @@ test('a Swift Package Manager project needs every plugin in the generated packag
   const file = path.join(app.directory, 'ios/App/CapApp-SPM/Package.swift');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\s*\.product\(name: "CapacitorPluginYandexAds"[^)]*\),?/, ''));
   assert.ok(app.verify().errors.some((error) => error.includes('CapacitorPluginYandexAds missing from CapApp-SPM/Package.swift')));
+});
+
+test('a Swift Package Manager project cannot keep an older Capacitor bridge', (t) => {
+  const expected = 'capacitor-swift-pm must be pinned and resolve to';
+  assert.ok(spmFixture(t, { pins: { 'capacitor-swift-pm': '8.6.3' } }).verify().errors.some((error) => error.includes(expected)));
+  const app = spmFixture(t);
+  const file = path.join(app.directory, 'ios/App/CapApp-SPM/Package.swift');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/exact: "[^"]+"/, 'exact: "8.6.3"'));
+  assert.ok(app.verify().errors.some((error) => error.includes(expected)));
+});
+
+test('an Android registry entry without its plugin class is rejected', (t) => {
+  const app = fixture(t);
+  const file = 'android/app/src/main/assets/capacitor.plugins.json';
+  const [first, ...rest] = app.read(file);
+  app.write(file, [{ pkg: first.pkg }, ...rest]);
+  assert.ok(app.verify().errors.some((error) => error.includes(`${first.pkg} missing from the generated plugin registry`)));
 });
 
 test('a Swift Package Manager project rejects drifted SDK resolutions', (t) => {
@@ -950,7 +969,7 @@ test('a declared Remote Config plugin must be pinned and registered on both plat
   };
   const register = (app) => {
     app.append('android/app/capacitor.build.gradle', "\nimplementation project(':capacitor-firebase-remote-config')");
-    app.write('android/app/src/main/assets/capacitor.plugins.json', [...app.read('android/app/src/main/assets/capacitor.plugins.json'), { pkg: name }]);
+    app.write('android/app/src/main/assets/capacitor.plugins.json', [...app.read('android/app/src/main/assets/capacitor.plugins.json'), { pkg: name, classpath: 'fixture.RemoteConfig' }]);
     const config = app.read('ios/App/App/capacitor.config.json');
     config.packageClassList.push('FirebaseRemoteConfigPlugin');
     app.write('ios/App/App/capacitor.config.json', config);
@@ -1051,7 +1070,7 @@ function metaFixture(t) {
   app.write(`node_modules/${metaPackage}/package.json`, { name: metaPackage, version });
   app.append('android/app/capacitor.build.gradle', "\nimplementation project(':capgo-capacitor-facebook-analytics')");
   const registry = app.read('android/app/src/main/assets/capacitor.plugins.json');
-  app.write('android/app/src/main/assets/capacitor.plugins.json', [...registry, { pkg: metaPackage }]);
+  app.write('android/app/src/main/assets/capacitor.plugins.json', [...registry, { pkg: metaPackage, classpath: 'fixture.Meta' }]);
   app.write('android/app/src/main/AndroidManifest.xml', metaAndroidManifest);
   app.write('android/app/src/main/res/values/strings.xml', metaStrings('token'));
   app.append('ios/App/Podfile', "\npod 'CapgoCapacitorFacebookAnalytics'");
