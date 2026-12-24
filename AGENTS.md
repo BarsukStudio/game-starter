@@ -124,5 +124,5 @@ came with; drop only what was specific to that one game.
 ## Commits
 
 Short, capitalized, imperative summaries. One coherent change per commit. Commit
-and push only when asked. State which game a template file came from when it is
+finished, checked work under the global Git policy; push only when asked. State which game a template file came from when it is
 a copy.
