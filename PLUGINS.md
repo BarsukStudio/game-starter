@@ -196,10 +196,10 @@ existing blocks; never overwrite an entire native file with a snippet.
     per-game AdMob work (Meta placements, ad unit mappings, the bidding source in
     each mediation group) stays a dashboard task.
 - The Yandex bridge is the reviewed local archive
-  `template/vendor/capacitor-plugin-yandex-ads-1.2.0.tgz`: `npm pack` of the plugin
-  repository at version 1.2.0, its integrity in `localArchives`. Request identities,
+  `template/vendor/capacitor-plugin-yandex-ads-1.2.1.tgz`: `npm pack` of the plugin
+  repository at version 1.2.1, its integrity in `localArchives`. Request identities,
   `resetAds`, stale callback protection, the banner inside the safe area on both
-  platforms, the narrow banner on landscape Android phones and both SDK pins live in
+  platforms, the narrow banner on landscape phones and both SDK pins live in
   the plugin. Do not patch it in `node_modules` and do not pin
   `com.yandex.android:mobileads` in the game: change the plugin, raise its version and
   replace the archive. A game that carries the earlier patches (`patch-yandex-sdk.mjs`,

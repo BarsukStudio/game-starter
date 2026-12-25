@@ -9,7 +9,7 @@ the transport layer a game bundles, and `scripts/`, the build, sync and release
 scripts it runs under Node — plus `schemas/`, which states what a consumer's two
 config files must provide and is imported from this package rather than copied.
 
-Current contract: **0.8.0**; package: **0.1.0-alpha.60**.
+Current contract: **0.8.0**; package: **0.1.0-alpha.61**.
 Alpha.58 lets a Swift Package Manager game adopt Meta App Events: the manifest
 gains the reviewed `metaAppEvents.iosSpmVersion`, and the verifier requires it
 as the resolved version and as an exact package reference, and rejects an empty
