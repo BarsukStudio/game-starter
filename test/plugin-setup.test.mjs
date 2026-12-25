@@ -61,7 +61,8 @@ function fixture(t, { diagnostics = true, purchasePin } = {}) {
     } : {}),
   };
   write('android/build.gradle', Object.entries({ ...manifest.android.classpaths, ...(diagnostics ? manifest.diagnostics.androidClasspaths : {}) })
-    .map(([name, version]) => `classpath '${name}:${version}'`).join('\n'));
+    .map(([name, version]) => `classpath '${name}:${version}'`).join('\n')
+    + `\nallprojects { repositories {\nmaven { url "${manifest.android.yandexAdsRepository}" }\n} }`);
   write('android/variables.gradle', Object.entries({ ...manifest.android.variables, playServicesAdsVersion: manifest.advertising.admob.androidSdkVersion, ...(diagnostics ? manifest.diagnostics.androidVariables : {}) })
     .map(([name, version]) => `${name} = '${version}'`).join('\n'));
   write('android/app/build.gradle', `applicationId 'test.example'
@@ -689,6 +690,20 @@ for (const file of ['package-lock.json', 'node_modules/.package-lock.json', 'and
     assert.ok(app.verify().errors.some((error) => error.includes(file)));
   });
 }
+
+test('Android must declare the Yandex Ads repository', (t) => {
+  const app = fixture(t);
+  assert.deepEqual(app.verify().errors, []);
+  const file = 'android/build.gradle';
+  const gradle = fs.readFileSync(path.join(app.directory, file), 'utf8');
+  app.write(file, gradle.replace('maven { url', '// maven { url'));
+  assert.ok(app.verify().errors.some((error) => error.includes(manifest.android.yandexAdsRepository)));
+  // A buildscript repository does not serve the app's own dependencies.
+  app.write(file, gradle.replace('allprojects', 'buildscript'));
+  assert.ok(app.verify().errors.some((error) => error.includes(manifest.android.yandexAdsRepository)));
+  app.write(file, gradle.replace('maven { url', 'maven { url ='));
+  assert.deepEqual(app.verify().errors, []);
+});
 
 test('declared, locked and installed versions are all checked', (t) => {
   const app = fixture(t);

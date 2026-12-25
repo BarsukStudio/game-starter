@@ -134,8 +134,8 @@ optional SDK stand-ins shared by consumers. Native cases also check exclusion of
 both fullscreen formats through JS timeout until the native terminal event.
 The template includes Yandex recovery without provider fallback, Yandex banner
 telemetry, privacy telemetry and AdMob cross-format presentation exclusion.
-AdMob/Yandex custom revenue collection supports Android and iOS; the reviewed native
-patch forwards nullable Yandex iOS impression data for all three ad formats.
+AdMob/Yandex custom revenue collection supports Android and iOS; the reviewed
+plugin archive forwards nullable Yandex iOS impression data for all three ad formats.
 Contract 0.5 adds the synchronous, side-effect-free `describePurchaseTransaction(handle)`
 method. Its plain `{ productId, transactionId, pending }` result identifies delivery
 without exposing SDK fields or verifying/finishing the transaction. Missing identity

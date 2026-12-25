@@ -78,9 +78,13 @@ test('both native stacks export the shared transport and the game event channel'
     assert.equal(fs.readFileSync(path.join(dir, 'src/js/platform/native-analytics.js'), 'utf8'), source, nativeStack);
     assert.ok(fs.existsSync(path.join(dir, 'src/js/platform/game-event-channel.js')), nativeStack);
     // The seed takes its npm pins from the manifest, so every file:vendor/… archive
-    // the platform set names (the reviewed purchase archive) must travel with it.
+    // the platform set names must travel with it, except a plugin the CAS stack replaces.
     const manifest = JSON.parse(fs.readFileSync(new URL('../template/plugins-manifest.json', import.meta.url), 'utf8'));
-    const archives = Object.values(manifest.platform.dependencies).filter((pin) => pin.startsWith('file:'));
+    const replaced = nativeStack === 'cas' ? manifest.advertising.cas.replaces : [];
+    const archives = Object.entries(manifest.platform.dependencies)
+      .filter(([name, pin]) => pin.startsWith('file:') && !replaced.includes(name)).map(([, pin]) => pin);
+    const yandex = manifest.platform.dependencies['capacitor-plugin-yandex-ads'].slice(5);
+    assert.equal(fs.existsSync(path.join(dir, yandex)), nativeStack === 'admob', nativeStack);
     assert.ok(archives.includes(manifest.platform.dependencies['capacitor-plugin-cdv-purchase']), nativeStack);
     for (const archive of archives) {
       assert.ok(archive.startsWith('file:vendor/') && fs.existsSync(path.join(dir, archive.slice(5))), `${nativeStack}: ${archive}`);
