@@ -195,8 +195,26 @@ existing blocks; never overwrite an entire native file with a snippet.
     Additional Consent, so keep Meta in the AdMob GDPR ad partner list. The
     per-game AdMob work (Meta placements, ad unit mappings, the bidding source in
     each mediation group) stays a dashboard task.
+- The Yandex bridge is the reviewed local archive
+  `template/vendor/capacitor-plugin-yandex-ads-1.2.0.tgz`: `npm pack` of the plugin
+  repository at version 1.2.0, its integrity in `localArchives`. Request identities,
+  `resetAds`, stale callback protection, the banner inside the safe area on both
+  platforms, the narrow banner on landscape Android phones and both SDK pins live in
+  the plugin. Do not patch it in `node_modules` and do not pin
+  `com.yandex.android:mobileads` in the game: change the plugin, raise its version and
+  replace the archive. A game that carries the earlier patches (`patch-yandex-sdk.mjs`,
+  `patch-yandex-android-banner.sh`, `native-ad-request-ids.patch`,
+  `yandex-ios-safe-banner-width.patch`) removes them together with their `postinstall`
+  and `preSyncHooks` calls.
+- The Android SDK left Maven Central after 8.6.0. Add `android.yandexAdsRepository` to
+  `BUILD_CONFIG.android.rootGradleRepositories` and to `allprojects.repositories`,
+  limited to its own group:
+
+  ```groovy
+  maven { url "<android.yandexAdsRepository>"; content { includeGroup "com.yandex.android" } }
+  ```
 - Copy `template/scripts/patch-native-ad-events.mjs`, `verify-admob.mjs`,
-  `admob-files.json`, `patch-yandex-sdk.mjs` and the adjacent `patches/` directory together. Merge its invocation into `postinstall` and
+  `admob-files.json` and the adjacent `patches/` directory together. Merge its invocation into `postinstall` and
   `prebuild`, retaining existing hooks. The runner needs Git and the game root:
 
   ```sh
@@ -211,7 +229,7 @@ existing blocks; never overwrite an entire native file with a snippet.
 
   The native release builder and Android sync run `--check` explicitly; direct
   Vite invocation does not run npm's `prebuild` hook. Keep this preflight when
-  copying those scripts. AdMob uses the official pinned package: the runner applies the UMP error-metadata and Yandex lifecycle patches
+  copying those scripts. AdMob uses the official pinned package: the runner applies the UMP error-metadata patch
   and verifies AdMob file hashes. The template hash manifest includes the consent-error patch;
   an approved consumer banner geometry patch may change only BannerExecutor.java's
   hash after comparison with the official integrity-verified npm archive. No custom
@@ -225,16 +243,8 @@ existing blocks; never overwrite an entire native file with a snippet.
   recovery (5/10/20 seconds). Activity/network signals can reopen an exhausted
   budget after 30 seconds; healthy banners retain SDK refresh. Remove Ads and
   explicit banner removal cancel recovery.
-  Yandex keeps its native banner alive after load/refresh errors; its SDK alone
-  owns recovery, with no copied JS retry timers. The reproducible Yandex patch
-  includes this fix and stale callback protection alongside request identities.
-  A second, iOS-only patch (`patches/yandex-ios-safe-banner-width.patch`) sizes the
-  sticky banner from the safe-area width, so in landscape it sits between the side
-  insets instead of under the Dynamic Island; an empty guide falls back to the full view.
-
-  The pinned Yandex bridge also receives the reviewed iOS SDK pin through
-  `patch-yandex-sdk.mjs`; its source podspec is maintained in the plugin repository.
-  Keep this file alongside the patch runner, including in native sync preflights.
+  Yandex keeps its native banner alive after load/refresh errors; the SDK
+  refreshes a banner that has loaded; the adapter retries a first load that failed.
 
   The baseline uses the official AdMob package. SDK targets live
   in `advertising.admob` in the plugin manifest: pin Android's

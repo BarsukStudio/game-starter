@@ -366,6 +366,10 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
       const version = manifest.advertising.admob.androidSdkVersion;
       check(new RegExp(`^\\s*playServicesAdsVersion\\s*=\\s*['"]${escape(version)}['"]\\s*;?\\s*$`, 'm').test(variables),
         `Android: playServicesAdsVersion must pin ${version} in variables.gradle.`);
+      // The Yandex SDK left Maven Central after 8.6.0. A warm Gradle cache hides the missing repository.
+      const repository = manifest.android.yandexAdsRepository;
+      check(new RegExp(`\\burl\\b[\\s=(]*(?:uri\\()?['"]${escape(repository)}['"]`).test(rootGradle.match(/\ballprojects\b[\s\S]*/)?.[0] ?? ''),
+        `Android: allprojects.repositories must include ${repository}; the Yandex Ads SDK is published only there.`);
     }
     const generated = code(read('android/app/capacitor.build.gradle'));
     const registry = json('android/app/src/main/assets/capacitor.plugins.json');

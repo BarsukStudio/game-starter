@@ -9,7 +9,7 @@ the transport layer a game bundles, and `scripts/`, the build, sync and release
 scripts it runs under Node — plus `schemas/`, which states what a consumer's two
 config files must provide and is imported from this package rather than copied.
 
-Current contract: **0.8.0**; package: **0.1.0-alpha.59**.
+Current contract: **0.8.0**; package: **0.1.0-alpha.60**.
 Alpha.58 lets a Swift Package Manager game adopt Meta App Events: the manifest
 gains the reviewed `metaAppEvents.iosSpmVersion`, and the verifier requires it
 as the resolved version and as an exact package reference, and rejects an empty
@@ -169,8 +169,8 @@ optional SDK stand-ins shared by consumers. Native cases also check exclusion of
 both fullscreen formats through JS timeout until the native terminal event.
 The template includes Yandex recovery without provider fallback, Yandex banner
 telemetry, privacy telemetry and AdMob cross-format presentation exclusion.
-AdMob/Yandex custom revenue collection supports Android and iOS; the reviewed native
-patch forwards nullable Yandex iOS impression data for all three ad formats.
+AdMob/Yandex custom revenue collection supports Android and iOS; the reviewed
+plugin archive forwards nullable Yandex iOS impression data for all three ad formats.
 Contract 0.5 adds the synchronous, side-effect-free `describePurchaseTransaction(handle)`
 method. Its plain `{ productId, transactionId, pending }` result identifies delivery
 without exposing SDK fields or verifying/finishing the transaction. Missing identity

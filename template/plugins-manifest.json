@@ -10,7 +10,7 @@
       "@capacitor/splash-screen": "8.0.3",
       "@capacitor-firebase/analytics": "8.7.0",
       "@capacitor-community/admob": "8.5.1",
-      "capacitor-plugin-yandex-ads": "https://github.com/BarsukStudio/capacitor-plugin-yandex-ads/archive/86d30e7000a57dd8c406900f8325d0a82f0c5700.tar.gz",
+      "capacitor-plugin-yandex-ads": "file:vendor/capacitor-plugin-yandex-ads-1.2.0.tgz",
       "capacitor-plugin-cdv-purchase": "file:vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.4.tgz"
     },
     "devDependencies": {
@@ -29,6 +29,7 @@
       "com.google.gms:google-services": "4.6.0",
       "org.jetbrains.kotlin:kotlin-gradle-plugin": "2.2.20"
     },
+    "yandexAdsRepository": "https://ads.maven.yandex.net/",
     "variables": {
       "minSdkVersion": 24,
       "compileSdkVersion": 36,
@@ -79,6 +80,10 @@
     }
   },
   "localArchives": {
+    "capacitor-plugin-yandex-ads": {
+      "version": "1.2.0",
+      "integrity": "sha512-rtzDUbiwU+NkkeIA6B+I4dXqLuh9dBGINBYuNfDg1f3bQbOHsqMEf+yv7Byg8PWzoh2jDd3q7jkqigkZMyHDdg=="
+    },
     "@barsuk/capacitor-cas": {
       "version": "0.1.4",
       "integrity": "sha512-z2ZC0eId15iq3MMwkqoYnRitRYs51Yng990SuMih5xx/3wzG2hOGjRodaydRZRt6DywgzMH9aiSpRVoBN8miYg=="
