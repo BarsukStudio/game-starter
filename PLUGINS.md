@@ -768,8 +768,10 @@ bounded policy above, without repeating successful SDK initialization.
 
 Yandex starts independently of UMP, with `userConsent: true` and
 `setUserConsent({ value: true })`. It does not read UMP choices or open an AdMob
-consent form. If automatic routing falls back from a failed Yandex initialization
-to AdMob, AdMob runs its own UMP flow. Both providers retain the separate iOS ATT
+consent form. Neither a failed Yandex initialization nor a no-fill switches the
+launch to AdMob: a failed initialization is retried on a network/foreground
+signal, no sooner than 30 seconds later, and a no-fill stays in that format's own
+Yandex retries. Both providers retain the separate iOS ATT
 request when the system status is `notDetermined`; refusal or a bridge failure
 does not change the Yandex consent flag. ATT permission remains separate from
 data-processing consent. CAS uses its own consent flow in its variant.
