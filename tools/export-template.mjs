@@ -12,7 +12,7 @@ export const CAS_EXCLUDED_FILES = Object.freeze([
   // Meta App Events reads UMP choices; CAS owns consent in its variant.
   'platform/meta-app-events.js',
   'scripts/admob-files.json', 'scripts/verify-admob.mjs',
-  'scripts/patch-native-ad-events.mjs', 'vendor/capacitor-plugin-yandex-ads-1.2.1.tgz',
+  'scripts/patch-native-ad-events.mjs', 'vendor/capacitor-plugin-yandex-ads-1.2.2.tgz',
   'scripts/ad-revenue-test.mjs', 'scripts/ad-revenue-wiring-check.mjs',
   'native/android/ConsentSignalsPlugin.java', 'native/ios/ConsentSignalsPlugin.swift',
 ]);
