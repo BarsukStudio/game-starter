@@ -10,7 +10,7 @@
       "@capacitor/splash-screen": "8.0.2",
       "@capacitor-firebase/analytics": "8.6.0",
       "@capacitor-community/admob": "8.4.2",
-      "capacitor-plugin-yandex-ads": "file:vendor/capacitor-plugin-yandex-ads-1.2.1.tgz",
+      "capacitor-plugin-yandex-ads": "file:vendor/capacitor-plugin-yandex-ads-1.2.2.tgz",
       "capacitor-plugin-cdv-purchase": "file:vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.4.tgz"
     },
     "devDependencies": {
@@ -75,8 +75,8 @@
   },
   "localArchives": {
     "capacitor-plugin-yandex-ads": {
-      "version": "1.2.1",
-      "integrity": "sha512-QRgFHsMexgvaOoA7VuUGf3SRoOCF36FHZyBTdAOjW2oyY/snfXfjPF5yLgqkJNumhzmukpsF9YZ2y9kSDB4i1Q=="
+      "version": "1.2.2",
+      "integrity": "sha512-HJxS2wX4130Jd1Ig/l9b6P//nYNLQSzssNiV9VObu8Dq7B0Yd2VkcVXlcg+l/p8OScw+yuAlyrnWMUCxDElbpg=="
     },
     "@barsuk/capacitor-cas": {
       "version": "0.1.4",
