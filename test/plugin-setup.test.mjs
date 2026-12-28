@@ -16,6 +16,8 @@ const fromPurchaseArchive = (file) => spawnSync('tar', ['-xzOf', fileURLToPath(p
 const purchaseSourcePath = 'node_modules/capacitor-plugin-cdv-purchase/ios/Sources/PurchasePlugin/PurchasePlugin.swift';
 const purchaseSource = fromPurchaseArchive('ios/Sources/PurchasePlugin/PurchasePlugin.swift');
 const purchaseJavaPath = 'node_modules/capacitor-plugin-cdv-purchase/android/src/main/java/cc/fovea/iap/PurchasePlugin.java';
+const purchaseEntry = fromPurchaseArchive('dist/index.js');
+const purchasePackage = fromPurchaseArchive('package.json');
 const purchaseJava = fromPurchaseArchive('android/src/main/java/cc/fovea/iap/PurchasePlugin.java');
 
 const externalLinksPlugin = fs.readFileSync(new URL('../template/native/android/ExternalLinksPlugin.java', import.meta.url), 'utf8')
@@ -45,6 +47,8 @@ function fixture(t, { diagnostics = true, purchasePin } = {}) {
   }
   write(purchaseSourcePath, purchaseSource);
   write(purchaseJavaPath, purchaseJava);
+  write('node_modules/capacitor-plugin-cdv-purchase/package.json', purchasePackage);
+  write('node_modules/capacitor-plugin-cdv-purchase/dist/index.js', purchaseEntry);
   write('package.json', pkg);
   write('package-lock.json', { packages: entries });
   write('node_modules/.package-lock.json', { packages: entries });
@@ -627,7 +631,7 @@ test('weak SwiftUICore linking may be a string, the all-architecture setting, or
 
 // Only the starter's archive is accepted: the stock npm package carries neither
 // reviewed bridge, and a game patching node_modules itself is no longer a path.
-for (const purchasePin of ['13.20.0', manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].replace('barsuk.4', 'barsuk.3')]) {
+for (const purchasePin of ['13.20.0', manifest.platform.dependencies['capacitor-plugin-cdv-purchase'].replace('barsuk.5', 'barsuk.4')]) {
   test(`the purchase pin ${purchasePin} is rejected`, (t) => {
     const errors = fixture(t, { purchasePin }).verify().errors;
     assert.ok(errors.some(error => error.includes('capacitor-plugin-cdv-purchase: dependencies must pin')));
@@ -659,6 +663,12 @@ for (const [label, change] of [['an unpatched npm source', (app) => app.write(pu
 
 // The installed Java is compared too, so a source edited after install fails
 // even though the pin, the lockfile and the version still name the archive.
+test('an installed JS entry edited under a reviewed purchase pin fails', t => {
+  const app = fixture(t);
+  app.write('node_modules/capacitor-plugin-cdv-purchase/dist/index.js', 'export {};');
+  assert.ok(app.verify().errors.some(error => error.includes('reviewed dist/index.js')));
+});
+
 const purchaseJavaError = 'Android: capacitor-plugin-cdv-purchase PurchasePlugin.java must be the reviewed source';
 for (const [label, change] of [
   ['the stock snapshot rule', (app) => app.write(purchaseJavaPath, purchaseJava.replace('onQueryPurchasesFinished(query.inAppResult, query.purchases);',

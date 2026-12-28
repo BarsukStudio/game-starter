@@ -11,7 +11,7 @@
       "@capacitor-firebase/analytics": "8.7.0",
       "@capacitor-community/admob": "8.5.1",
       "capacitor-plugin-yandex-ads": "file:vendor/capacitor-plugin-yandex-ads-1.2.2.tgz",
-      "capacitor-plugin-cdv-purchase": "file:vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.4.tgz"
+      "capacitor-plugin-cdv-purchase": "file:vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.5.tgz"
     },
     "devDependencies": {
       "vite": "8.4.5"
@@ -35,7 +35,7 @@
       "compileSdkVersion": 36,
       "targetSdkVersion": 36
     },
-    "purchasePluginSourceSha256": "6c6e079d26d5bef224446c41bdabcff86d260d38034b6f58cd2f38ba36f93eba"
+    "purchasePluginSourceSha256": "d36dfbb581aa8e9a3ade5b687842c3a46624bb32640389b28374ed2504378173"
   },
   "ios": {
     "dependencies": {
@@ -46,7 +46,7 @@
       "@capacitor/cli": "8.7.2"
     },
     "deploymentTarget": "15.0",
-    "purchasePluginSourceSha256": "0cc125233475802c8901384426b357814d79cf801474eaa7f81d29d6a0bb5b3d"
+    "purchasePluginSourceSha256": "17125aaec140ac551dde7321daae3bf7ad2352a3c6f2bfc22f669df355bba951"
   },
   "diagnostics": {
     "dependencies": {
@@ -89,8 +89,9 @@
       "integrity": "sha512-z2ZC0eId15iq3MMwkqoYnRitRYs51Yng990SuMih5xx/3wzG2hOGjRodaydRZRt6DywgzMH9aiSpRVoBN8miYg=="
     },
     "capacitor-plugin-cdv-purchase": {
-      "version": "13.20.0-barsuk.4",
-      "integrity": "sha512-AQ61znMzAIles/adEgJkjk6Du8PO4Pv0y4Oam1/ZBpkb/7hYhTyDHERIcuELoWMahheTjwbtQtGpz6Dlfr0isQ=="
+      "version": "13.20.0-barsuk.5",
+      "entrySha256": "739c6fd8c5e379c5f73ea06aaf51b9962455c7f566082b710a6c69a49823ac06",
+      "integrity": "sha512-/5uWrTGiYF1BjudsgRD1JDbIlc4SnaDdo4REd0944BMHKJeXrkTT01+sJgOupndCKF99G/empUCCPPynZiWMWA=="
     }
   },
   "acceptedPins": {

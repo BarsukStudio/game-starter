@@ -327,7 +327,7 @@ MIT.
 Select the native stack explicitly when creating a project:
 
 ```bash
-barsuk-export-template --native-stack cas --out /path/to/empty-seed
+barsuk-export-template --native-stack cas --cas-archive /path/to/reviewed-plugin.tgz --out /path/to/empty-seed
 # Or --native-stack admob for the existing AdMob/Yandex routing.
 ```
 
@@ -352,3 +352,11 @@ When Ruby and `xcodeproj` are available, the iOS preparation tests also execute
 the exported wrapper against real temporary Xcode projects. Same-path CAS JSON
 references are collapsed after configuration refresh; distinct configuration
 files stop preparation. Repeated preparation preserves linker flags and resources.
+
+## Portfolio check
+
+From a trusted checkout, run `node tools/portfolio.mjs /path/to/games --contracts`
+to compare local pins, reviewed purchase archives, native wiring, recorded
+template exceptions and conformance across installed games. Omit `--contracts`
+for just the pin and configuration checks. This runs each game's local tools.
+It neither installs packages nor reads store or provider settings.

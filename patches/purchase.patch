@@ -1,0 +1,924 @@
+diff --git base/android/src/main/java/cc/fovea/iap/PurchasePlugin.java new/android/src/main/java/cc/fovea/iap/PurchasePlugin.java
+index 7ce38bd..f523a92 100644
+--- base/android/src/main/java/cc/fovea/iap/PurchasePlugin.java
++++ new/android/src/main/java/cc/fovea/iap/PurchasePlugin.java
+@@ -58,10 +58,8 @@ import org.json.JSONObject;
+
+ import java.util.ArrayList;
+ import java.util.Calendar;
+-import java.util.HashMap;
+-import java.util.HashSet;
++import java.util.concurrent.ConcurrentHashMap;
+ import java.util.List;
+-import java.util.Set;
+
+ @CapacitorPlugin(name = "PurchasePlugin")
+ public class PurchasePlugin extends Plugin implements
+@@ -74,7 +72,7 @@ public class PurchasePlugin extends Plugin implements
+     // -------------------------------------------------------------------------
+
+     /** A reference to BillingClient. */
+-    private BillingClient mBillingClient;
++    private volatile BillingClient mBillingClient;
+
+     /** List of registered IN_APP product identifiers. */
+     private final List<String> mInAppProductIds = new ArrayList<>();
+@@ -86,7 +84,7 @@ public class PurchasePlugin extends Plugin implements
+     private final List<Purchase> mPurchases = new ArrayList<>();
+
+     /** True if billing service is connected now. */
+-    private boolean mIsServiceConnected;
++    private volatile boolean mIsServiceConnected;
+
+     /** Value for mBillingClientResult until BillingClient is connected. */
+     private static final int BILLING_CLIENT_NOT_CONNECTED = -1;
+@@ -104,28 +102,20 @@ public class PurchasePlugin extends Plugin implements
+             .setResponseCode(BILLING_CLIENT_NOT_CONNECTED).build();
+
+     /** Product details loaded from GooglePlay, indexed by product identifier. */
+-    private final HashMap<String, ProductDetails> mProductDetails = new HashMap<>();
++    private final ConcurrentHashMap<String, ProductDetails> mProductDetails = new ConcurrentHashMap<>();
+
+     /** List of purchase tokens being consumed. */
+-    private final Set<String> mTokensToBeConsumed = new HashSet<>();
++    private final ConcurrentHashMap<String, PluginCall> consuming = new ConcurrentHashMap<>();
+
+     /** Purchases indexed by token, for lookup when consuming. (CRITICAL 5) */
+-    private final HashMap<String, Purchase> mPurchasesByToken = new HashMap<>();
++    private final ConcurrentHashMap<String, Purchase> mPurchasesByToken = new ConcurrentHashMap<>();
+
+     /** Pending call for buy/subscribe (resolved in onPurchasesUpdated). */
+     private PluginCall mPendingBuyCall;
+
+-    /** Pending call for consumePurchase (async callback, CRITICAL 6). */
+-    private PluginCall mPendingConsumeCall;
+-
+-    /** Pending call for acknowledgePurchase (async callback, CRITICAL 6). */
+-    private PluginCall mPendingAcknowledgeCall;
+-
+     /** Last time onStart refreshed purchases. */
+     private long mLastQueryOnStart = 0;
+
+-    private int nProductDetailsQuerySuccessful = 0;
+-
+     // -------------------------------------------------------------------------
+     // Internal callback interface for product details queries
+     // -------------------------------------------------------------------------
+@@ -415,9 +405,11 @@ public class PurchasePlugin extends Plugin implements
+     private void startServiceConnection(final Runnable executeOnSuccess,
+                                         final Runnable executeOnFailure) {
+         Log.d(TAG, "startServiceConnection()");
+-        mBillingClient.startConnection(new BillingClientStateListener() {
++        final BillingClient client = mBillingClient;
++        client.startConnection(new BillingClientStateListener() {
+             @Override
+             public void onBillingSetupFinished(final BillingResult result) {
++                if (client != mBillingClient) return;
+                 mBillingClientResult = result;
+                 if (result.getResponseCode() == BillingResponseCode.OK) {
+                     Log.d(TAG, "startServiceConnection() -> Success");
+@@ -437,23 +429,30 @@ public class PurchasePlugin extends Plugin implements
+
+             @Override
+             public void onBillingServiceDisconnected() {
++                if (client != mBillingClient) return;
+                 Log.d(TAG, "startServiceConnection() -> Disconnected");
+                 mIsServiceConnected = false;
+             }
+         });
+     }
+
+-    private void executeServiceRequest(final Runnable runnable) {
++    private void executeServiceRequest(Runnable action, Runnable failure) {
++        Runnable request = () -> {
++            try {
++                action.run();
++            } catch (RuntimeException error) {
++                Log.w(TAG, "Billing request failed: " + error.getMessage());
++                failure.run();
++            }
++        };
+         if (mIsServiceConnected) {
+-            Log.d(TAG, "executeServiceRequest() -> OK");
+-            resetLastResult(BillingResponseCode.OK);
+-            runnable.run();
++            request.run();
+         } else {
+-            Log.d(TAG, "executeServiceRequest() -> Failed (try again).");
+-            startServiceConnection(runnable, () -> {
+-                Log.d(TAG, "executeServiceRequest() -> "
+-                        + "Failed to reconnect to billing server...");
+-            });
++            try {
++                startServiceConnection(request, failure);
++            } catch (RuntimeException error) {
++                failure.run();
++            }
+         }
+     }
+
+@@ -492,7 +491,7 @@ public class PurchasePlugin extends Plugin implements
+
+     @Override
+     protected void handleOnDestroy() {
+-        if (mBillingClient != null && mBillingClient.isReady()) {
++        if (mBillingClient != null) {
+             mBillingClient.endConnection();
+         }
+         super.handleOnDestroy();
+@@ -510,6 +509,10 @@ public class PurchasePlugin extends Plugin implements
+     public void init(PluginCall call) {
+         Log.d(TAG, "init()");
+
++        mIsServiceConnected = false;
++        if (mBillingClient != null) mBillingClient.endConnection();
++        // A WebView reload replaces the client and its outstanding JS calls.
++        consuming.clear();
+         mBillingClient = BillingClient
+                 .newBuilder(getContext())
+                 .enablePendingPurchases(
+@@ -646,76 +649,69 @@ public class PurchasePlugin extends Plugin implements
+         }
+     }
+
+-    /**
+-     * Consume a purchase.
+-     * CRITICAL 6: store PluginCall and resolve in async callback.
+-     */
+     @PluginMethod
+     public void consumePurchase(PluginCall call) {
+-        final String purchaseToken = call.getString("purchaseToken");
+-        Log.d(TAG, "consumePurchase(" + purchaseToken + ")");
+-
+-        if (mTokensToBeConsumed.contains(purchaseToken)) {
+-            Log.i(TAG, "consumePurchase() -> Consume already in progress.");
+-            call.reject("ITEM_ALREADY_CONSUMED");
++        final String token = call.getString("purchaseToken");
++        if (token == null || token.isEmpty()) {
++            call.reject("Missing purchase token");
++            return;
++        }
++        // Different receipts can finish concurrently. Keep the owner in the
++        // callback and release the token before JS can retry a failed request.
++        if (consuming.putIfAbsent(token, call) != null) {
++            call.reject("Consume already in progress");
+             return;
+         }
+-        mTokensToBeConsumed.add(purchaseToken);
+-        mPendingConsumeCall = call;
+-
+         executeServiceRequest(() -> {
+-            final ConsumeParams params = ConsumeParams.newBuilder()
+-                    .setPurchaseToken(purchaseToken)
+-                    .build();
+-            mBillingClient.consumeAsync(params, (result, token) -> {
+-                onConsumeResponse(result, token);
++            ConsumeParams params = ConsumeParams.newBuilder().setPurchaseToken(token).build();
++            mBillingClient.consumeAsync(params, (result, returnedToken) -> {
++                if (!consuming.remove(token, call)) return;
++                if (result.getResponseCode() != BillingResponseCode.OK) {
++                    call.reject(result.getDebugMessage());
++                    return;
++                }
++                if (!token.equals(returnedToken)) {
++                    call.reject("Unexpected consume token");
++                    return;
++                }
++                try {
++                    Purchase purchase = findPurchaseByToken(token);
++                    if (purchase != null) {
++                        JSObject data = new JSObject();
++                        data.put("purchase", purchaseToJson(purchase));
++                        notifyListeners("purchaseConsumed", data);
++                    }
++                } catch (JSONException error) {
++                    // Billing already consumed the item, even if the event failed.
++                    Log.w(TAG, "Failed to serialize consumed purchase");
++                }
++                call.resolve();
+             });
++        }, () -> {
++            if (!consuming.remove(token, call)) return;
++            call.reject("Unable to consume purchase");
+         });
+     }
+
+-    /**
+-     * Acknowledge a purchase.
+-     * CRITICAL 6: store PluginCall and resolve in async callback.
+-     */
+     @PluginMethod
+     public void acknowledgePurchase(PluginCall call) {
+-        final String purchaseToken = call.getString("purchaseToken");
+-        Log.d(TAG, "acknowledgePurchase(" + purchaseToken + ")");
+-
+-        mPendingAcknowledgeCall = call;
+-
+-        executeServiceRequest(() -> {
+-            final AcknowledgePurchaseParams params =
+-                    AcknowledgePurchaseParams.newBuilder()
+-                            .setPurchaseToken(purchaseToken)
+-                            .build();
+-            mBillingClient.acknowledgePurchase(params, result -> {
+-                onAcknowledgePurchaseResponse(result);
+-            });
+-        });
++        acknowledge(call, call.getString("purchaseToken"));
+     }
+
+-    /**
+-     * Finish/acknowledge a transaction (generic form used by the bridge).
+-     * For Android this is an alias for acknowledgePurchase using
+-     * transactionId as the purchase token.
+-     */
+     @PluginMethod
+     public void finish(PluginCall call) {
+-        final String transactionId = call.getString("transactionId");
+-        Log.d(TAG, "finish(" + transactionId + ")");
+-
+-        mPendingAcknowledgeCall = call;
++        acknowledge(call, call.getString("transactionId"));
++    }
+
++    private void acknowledge(PluginCall call, String token) {
+         executeServiceRequest(() -> {
+-            final AcknowledgePurchaseParams params =
+-                    AcknowledgePurchaseParams.newBuilder()
+-                            .setPurchaseToken(transactionId)
+-                            .build();
++            AcknowledgePurchaseParams params = AcknowledgePurchaseParams.newBuilder()
++                    .setPurchaseToken(token).build();
+             mBillingClient.acknowledgePurchase(params, result -> {
+-                onAcknowledgePurchaseResponse(result);
++                if (result.getResponseCode() == BillingResponseCode.OK) call.resolve();
++                else call.reject(format(result));
+             });
+-        });
++        }, () -> call.reject("Unable to acknowledge purchase"));
+     }
+
+     /**
+@@ -779,7 +775,7 @@ public class PurchasePlugin extends Plugin implements
+                     }
+                 }
+             });
+-        });
++        }, () -> call.reject("Unable to query storefront"));
+     }
+
+     // -------------------------------------------------------------------------
+@@ -830,67 +826,6 @@ public class PurchasePlugin extends Plugin implements
+         }
+     }
+
+-    // -------------------------------------------------------------------------
+-    // ConsumeResponseListener — CRITICAL 5
+-    // -------------------------------------------------------------------------
+-
+-    private void onConsumeResponse(BillingResult result,
+-                                   String purchaseToken) {
+-        try {
+-            Log.d(TAG, "onConsumeResponse()");
+-            if (result.getResponseCode() == BillingResponseCode.OK) {
+-                mTokensToBeConsumed.remove(purchaseToken);
+-                final Purchase purchase = findPurchaseByToken(purchaseToken);
+-                Log.d(TAG, "onConsumeResponse() -> Success");
+-                // CRITICAL 5: send full Purchase JSON under "purchase" key
+-                if (purchase != null) {
+-                    JSObject eventData = new JSObject();
+-                    eventData.put("purchase", purchaseToJson(purchase));
+-                    notifyListeners("purchaseConsumed", eventData);
+-                }
+-                // Resolve the pending call
+-                if (mPendingConsumeCall != null) {
+-                    mPendingConsumeCall.resolve();
+-                    mPendingConsumeCall = null;
+-                }
+-            } else {
+-                Log.d(TAG, "onConsumeResponse() -> Failed: "
+-                        + result.getDebugMessage());
+-                if (mPendingConsumeCall != null) {
+-                    mPendingConsumeCall.reject(result.getDebugMessage());
+-                    mPendingConsumeCall = null;
+-                }
+-            }
+-        } catch (JSONException e) {
+-            Log.d(TAG, "onConsumeResponse() -> Failed: " + e.getMessage());
+-            if (mPendingConsumeCall != null) {
+-                mPendingConsumeCall.reject(e.getMessage());
+-                mPendingConsumeCall = null;
+-            }
+-        }
+-    }
+-
+-    // -------------------------------------------------------------------------
+-    // AcknowledgePurchaseResponseListener
+-    // -------------------------------------------------------------------------
+-
+-    private void onAcknowledgePurchaseResponse(BillingResult result) {
+-        if (result.getResponseCode() == BillingResponseCode.OK) {
+-            Log.d(TAG, "onAcknowledgePurchaseResponse() -> Success");
+-            if (mPendingAcknowledgeCall != null) {
+-                mPendingAcknowledgeCall.resolve();
+-                mPendingAcknowledgeCall = null;
+-            }
+-        } else {
+-            Log.d(TAG, "onAcknowledgePurchaseResponse() -> Failed: "
+-                    + format(result));
+-            if (mPendingAcknowledgeCall != null) {
+-                mPendingAcknowledgeCall.reject(format(result));
+-                mPendingAcknowledgeCall = null;
+-            }
+-        }
+-    }
+-
+     // -------------------------------------------------------------------------
+     // Purchase queries
+     // -------------------------------------------------------------------------
+@@ -973,7 +908,7 @@ public class PurchasePlugin extends Plugin implements
+                 Log.i(TAG, "queryPurchases() -> "
+                         + "Subscriptions are not supported, skipped.");
+             }
+-        });
++        }, () -> Log.w(TAG, "Unable to query purchases"));
+     }
+
+     /**
+@@ -1029,36 +964,28 @@ public class PurchasePlugin extends Plugin implements
+         final int nRequests =
+                 (subsProductIds.size() > 0 ? 1 : 0)
+                         + (inAppProductIds.size() > 0 ? 1 : 0);
+-        nProductDetailsQuerySuccessful = 0;
+-
++        // Per-request aggregation. Fail once, even if the other category
++        // answers later or another catalogue refresh is in flight.
+         final InternalProductDetailsResponseListener queryListener =
+-                (result, productDetailsList) -> {
+-            mBillingClientResult = result;
+-            if (result.getResponseCode() != BillingResponseCode.OK) {
+-                Log.w(TAG, "queryAllProductDetails() -> Failed: "
+-                        + "Unsuccessful query. " + format(result));
+-                // Don't call listener on failure — let the other query finish
+-            } else {
+-                if (productDetailsList != null
+-                        && productDetailsList.size() > 0) {
+-                    for (ProductDetails product : productDetailsList) {
+-                        Log.d(TAG,
+-                                "queryAllProductDetails() -> ProductDetails: "
+-                                        + "Title: " + product.getTitle());
++                new InternalProductDetailsResponseListener() {
++            private int remaining = nRequests;
++
++            @Override
++            public synchronized void onProductDetailsResponse(
++                    BillingResult result, List<ProductDetails> details) {
++                if (remaining == 0) return;
++                if (result.getResponseCode() != BillingResponseCode.OK) {
++                    remaining = 0;
++                    listener.onProductDetailsResponse(result, allProducts);
++                    return;
++                }
++                if (details != null) {
++                    for (ProductDetails product : details) {
+                         mProductDetails.put(product.getProductId(), product);
+                         allProducts.add(product);
+                     }
+-                } else {
+-                    Log.w(TAG,
+-                            "queryAllProductDetails() -> Query returned nothing.");
+-                }
+-                nProductDetailsQuerySuccessful++;
+-                if (nProductDetailsQuerySuccessful == nRequests
+-                        && listener != null) {
+-                    Log.d(TAG,
+-                            "queryAllProductDetails() -> Calling listener.");
+-                    listener.onProductDetailsResponse(result, allProducts);
+                 }
++                if (--remaining == 0) listener.onProductDetailsResponse(result, allProducts);
+             }
+         };
+
+@@ -1102,26 +1029,13 @@ public class PurchasePlugin extends Plugin implements
+             final InternalProductDetailsResponseListener listener) {
+         Log.d(TAG, "queryProductDetailsAsync()");
+         executeServiceRequest(() -> {
+-            if (getLastResponseCode() != BillingResponseCode.OK) {
+-                Log.d(TAG, "queryProductDetailsAsync() -> Failed: "
+-                        + format(getLastResult()));
+-                listener.onProductDetailsResponse(getLastResult(), null);
+-            } else {
+-                Log.d(TAG, "queryProductDetailsAsync() -> Success");
+-                QueryProductDetailsParams.Builder params =
+-                        QueryProductDetailsParams.newBuilder();
+-                params.setProductList(productList);
+-                mBillingClient.queryProductDetailsAsync(params.build(),
+-                        (billingResult, queryResult) -> {
+-                    List<ProductDetails> productDetailsList =
+-                            queryResult != null
+-                                    ? queryResult.getProductDetailsList()
+-                                    : null;
+-                    listener.onProductDetailsResponse(
+-                            billingResult, productDetailsList);
+-                });
+-            }
+-        });
++            QueryProductDetailsParams params = QueryProductDetailsParams.newBuilder()
++                    .setProductList(productList).build();
++            mBillingClient.queryProductDetailsAsync(params, (result, queryResult) ->
++                    listener.onProductDetailsResponse(result, queryResult == null
++                            ? null : queryResult.getProductDetailsList()));
++        }, () -> listener.onProductDetailsResponse(BillingResult.newBuilder()
++                .setResponseCode(BillingResponseCode.ERROR).build(), null));
+     }
+
+     // -------------------------------------------------------------------------
+@@ -1261,14 +1175,6 @@ public class PurchasePlugin extends Plugin implements
+             return;
+         }
+         executeServiceRequest(() -> {
+-            if (getLastResponseCode() != BillingResponseCode.OK) {
+-                Log.d(TAG, "initiatePurchaseFlow() -> Failed: "
+-                        + "Failed to execute service request. "
+-                        + format(getLastResult()));
+-                call.reject("Failed to execute service request. "
+-                        + format(getLastResult()));
+-                return;
+-            }
+             Log.d(TAG, "Attempting to launch billing flow on UI thread.");
+             activity.runOnUiThread(() -> {
+                 Log.d(TAG, "launchBillingFlow happening now.");
+@@ -1286,7 +1192,7 @@ public class PurchasePlugin extends Plugin implements
+                             + format(billingResult));
+                 }
+             });
+-        });
++        }, () -> call.reject("Unable to launch billing flow"));
+     }
+
+     // -------------------------------------------------------------------------
+diff --git base/dist/index.js new/dist/index.js
+index c15e1e7..ca816d8 100644
+--- base/dist/index.js
++++ new/dist/index.js
+@@ -1015,17 +1015,30 @@ var CdvPurchase;
+                         // Storefront refresh runs in parallel with product / receipt loading.
+                         // Failure or timeout is absorbed so it never blocks store readiness.
+                         const storefrontRefresh = context.storefronts.refreshWith(adapter).catch(() => { });
++                        // Return catalogue errors promptly so receipt loading
++                        // can continue. Refresh offers in the background without
++                        // restarting the store or registering listeners again.
++                        const loadCatalogue = async () => {
++                            const items = await adapter.loadProducts(platformProducts);
++                            if (items.some(item => item.code === CdvPurchase.ErrorCode.LOAD)) {
++                                const retry = adapter.retry || (adapter.retry = new CdvPurchase.Internal.Retry());
++                                retry.retry(() => loadCatalogue().then(updated => {
++                                    context.listener.productsUpdated(adapter.id, updated.filter(p => p instanceof CdvPurchase.Product));
++                                }).catch(error => log.warn(String(error))));
++                            }
++                            return items;
++                        };
+                         let loadProductsResult = [];
+                         let loadReceiptsResult = [];
+                         if (platformProducts.length > 0) {
+                             if (adapter.supportsParallelLoading) {
+                                 [loadProductsResult, loadReceiptsResult] = yield Promise.all([
+-                                    adapter.loadProducts(platformProducts),
++                                    loadCatalogue(),
+                                     adapter.loadReceipts()
+                                 ]);
+                             }
+                             else {
+-                                loadProductsResult = yield adapter.loadProducts(platformProducts);
++                                loadProductsResult = yield loadCatalogue();
+                                 loadReceiptsResult = yield adapter.loadReceipts();
+                             }
+                             log.info(`${adapter.name} products loaded: ${JSON.stringify(loadProductsResult)}`);
+@@ -3287,6 +3300,14 @@ var CdvPurchase;
+          *
+          * Special case, when the device goes online, it'll trigger all retry callback in the queue.
+          */
++        // Only idempotent native reads and setup have a deadline. An order
++        // or finish must never be inferred from elapsed time.
++        Internal.nativeRead = function (request) {
++            let timer;
++            return Promise.race([Promise.resolve().then(request), new Promise((_, reject) => {
++                timer = setTimeout(() => reject(new Error('Store read timed out')), 12000);
++            })]).finally(() => clearTimeout(timer));
++        };
+         class Retry {
+             constructor(minTimeout = 5000, maxTimeout = 120000) {
+                 this.maxTimeout = 120000;
+@@ -3977,7 +3998,7 @@ var CdvPurchase;
+                         this.log.debug(`Products loaded: ${JSON.stringify(ret)}`);
+                         resolve(ret);
+                     }), (code, message) => {
+-                        return products.map(p => appStoreError(code, message, null));
++                        resolve(products.map(p => appStoreError(code, message, p.id)));
+                     });
+                 });
+             }
+@@ -4394,7 +4415,7 @@ var CdvPurchase;
+                     });
+                 }
+                 load(productIds, success, error) {
+-                    this.plugin.load({ productIds })
++                    CdvPurchase.Internal.nativeRead(() => this.plugin.load({ productIds }))
+                         .then((result) => success(result.validProducts, result.invalidProductIds))
+                         .catch((err) => error(CdvPurchase.ErrorCode.LOAD, (err === null || err === void 0 ? void 0 : err.message) || 'load failed'));
+                 }
+@@ -6466,7 +6487,9 @@ var CdvPurchase;
+                                 return;
+                             }
+                             this.context.error(playStoreError(CdvPurchase.ErrorCode.SETUP, "Init failed - " + err, null));
+-                            this.retry.retry(() => this.initialize());
++                            // Keep the original waiter and callbacks. Re-entering
++                            // initialize() returns its own pending promise.
++                            this.retry.retry(() => this.bridge.init(iabReady, iabError, iabOptions));
+                         };
+                         this.bridge.init(iabReady, iabError, iabOptions);
+                     });
+@@ -6499,14 +6522,16 @@ var CdvPurchase;
+                 return new Promise((resolve) => {
+                     this.log.debug("Load: " + JSON.stringify(products));
+                     /** Called when a list of product definitions have been loaded */
++                    const failed = message => {
++                        const error = playStoreError(CdvPurchase.ErrorCode.LOAD, message, null);
++                        resolve([error]);
++                        this.context.error(error);
++                    };
+                     const iabLoaded = (validProducts) => {
+                         this.log.debug("Loaded: " + JSON.stringify(validProducts));
+                         // Add type check to handle invalid responses
+                         if (!Array.isArray(validProducts)) {
+-                            const message = `Invalid product list received: ${JSON.stringify(validProducts)}, retrying later...`;
+-                            this.log.warn(message);
+-                            this.retry.retry(go);
+-                            this.context.error(playStoreError(CdvPurchase.ErrorCode.LOAD, message, null));
++                            failed('Invalid product list');
+                             return;
+                         }
+                         const ret = products.map(registeredProduct => {
+@@ -6525,9 +6550,7 @@ var CdvPurchase;
+                         const { inAppSkus, subsSkus } = this.getSkusOf(products);
+                         this.log.debug("getAvailableProducts: " + JSON.stringify(inAppSkus) + " | " + JSON.stringify(subsSkus));
+                         this.bridge.getAvailableProducts(inAppSkus, subsSkus, iabLoaded, (err) => {
+-                            // failed to load products, retry later.
+-                            this.retry.retry(go);
+-                            this.context.error(playStoreError(CdvPurchase.ErrorCode.LOAD, 'Loading product info failed - ' + err + ' - retrying later...', null));
++                            failed('Loading product info failed - ' + err);
+                         });
+                     };
+                     go();
+@@ -6546,7 +6569,10 @@ var CdvPurchase;
+                     const firstProduct = transaction.products[0];
+                     if (!firstProduct)
+                         return resolve(playStoreError(CdvPurchase.ErrorCode.FINISH, 'Cannot finish a transaction with no product', null));
+-                    const product = this._products.getProduct(firstProduct.id);
++                    // A paid receipt can outlive a failed price query. Its
++                    // registered type still determines consume vs acknowledge.
++                    const product = this._products.getProduct(firstProduct.id)
++                        || this.context.registeredProducts.find(this.id, firstProduct.id);
+                     if (!product)
+                         return resolve(playStoreError(CdvPurchase.ErrorCode.FINISH, 'Cannot finish transaction, unknown product ' + firstProduct.id, firstProduct.id));
+                     const receipt = this._receipts.find(r => r.hasTransaction(transaction));
+@@ -6629,6 +6655,14 @@ var CdvPurchase;
+              */
+             onSetPurchases(purchases) {
+                 this.log.debug("onSetPurchases: " + JSON.stringify(purchases));
++                // Only setPurchases is a complete snapshot. A consumed
++                // token or a purchase update says nothing about other tokens.
++                // GooglePlay generates one receipt for each purchase
++                const removedReceipts = this.receipts.filter(r => !purchases.find(p => p.purchaseToken === r.purchaseToken));
++                if (removedReceipts.length > 0) {
++                    this.log.debug("Removed purchases: " + removedReceipts.map(r => r.purchaseToken).join(', '));
++                    removedReceipts.forEach(receipt => receipt.removed());
++                }
+                 this.onPurchasesUpdated(purchases);
+                 this.context.listener.receiptsReady(CdvPurchase.Platform.GOOGLE_PLAY);
+                 // Schedule refreshes for subscriptions without expiration dates
+@@ -6637,17 +6671,10 @@ var CdvPurchase;
+             /**
+              * Called when the platform reports updates for some purchases
+              *
+-             * Notice that purchases can be removed from the array, we should handle that so they stop
+-             * being "owned" by the user.
++             * Missing receipts are reconciled only by onSetPurchases.
+              */
+             onPurchasesUpdated(purchases) {
+                 this.log.debug("onPurchaseUpdated: " + purchases.map(p => p.orderId).join(', '));
+-                // GooglePlay generates one receipt for each purchase
+-                const removedReceipts = this.receipts.filter(r => !purchases.find(p => p.purchaseToken === r.purchaseToken));
+-                if (removedReceipts.length > 0) {
+-                    this.log.debug("Removed purchases: " + removedReceipts.map(r => r.purchaseToken).join(', '));
+-                    removedReceipts.forEach(receipt => receipt.removed());
+-                }
+                 purchases.forEach(purchase => {
+                     var _a;
+                     const existingReceipt = this.receipts.find(r => r.purchaseToken === purchase.purchaseToken);
+@@ -6945,6 +6972,15 @@ var CdvPurchase;
+                         fail('Capacitor PurchasePlugin not available');
+                         return;
+                     }
++                    if (!this.listening) {
++                        this.listening = true;
++                        this.listen(plugin);
++                    }
++                    CdvPurchase.Internal.nativeRead(() => plugin.init())
++                        .then(() => success())
++                        .catch((err) => fail(err?.message || 'init failed', err?.code));
++                }
++                listen(plugin) {
+                     plugin.addListener('setPurchases', (data) => {
+                         if (this.options.onSetPurchases) {
+                             this.options.onSetPurchases(data.purchases);
+@@ -6965,10 +7001,6 @@ var CdvPurchase;
+                             this.options.onPriceChangeConfirmationResult(data.result);
+                         }
+                     });
+-                    // Initialize the native billing client
+-                    plugin.init()
+-                        .then(() => success())
+-                        .catch((err) => fail((err === null || err === void 0 ? void 0 : err.message) || 'init failed', err === null || err === void 0 ? void 0 : err.code));
+                 }
+                 load(success, fail, skus, inAppSkus, subsSkus) {
+                     if (this.options.showLog) {
+@@ -6977,7 +7009,7 @@ var CdvPurchase;
+                     // Note: The adapter never calls load() directly — it uses
+                     // getAvailableProducts(). This implementation is for interface
+                     // completeness and passes all parameters through.
+-                    this.plugin.getAvailableProducts({ inAppSkus, subsSkus })
++                    CdvPurchase.Internal.nativeRead(() => this.plugin.getAvailableProducts({ inAppSkus, subsSkus }))
+                         .then(() => success())
+                         .catch((err) => fail((err === null || err === void 0 ? void 0 : err.message) || 'load failed', err === null || err === void 0 ? void 0 : err.code));
+                 }
+@@ -7031,7 +7063,7 @@ var CdvPurchase;
+                     if (this.options.showLog) {
+                         log('getAvailableProducts()');
+                     }
+-                    this.plugin.getAvailableProducts({ inAppSkus, subsSkus })
++                    CdvPurchase.Internal.nativeRead(() => this.plugin.getAvailableProducts({ inAppSkus, subsSkus }))
+                         .then((result) => success(result.products))
+                         .catch((err) => fail((err === null || err === void 0 ? void 0 : err.message) || 'getAvailableProducts failed', err === null || err === void 0 ? void 0 : err.code));
+                 }
+diff --git base/ios/Sources/PurchasePlugin/PurchasePlugin.swift new/ios/Sources/PurchasePlugin/PurchasePlugin.swift
+index 38ccb5e..c23e6d0 100644
+--- base/ios/Sources/PurchasePlugin/PurchasePlugin.swift
++++ new/ios/Sources/PurchasePlugin/PurchasePlugin.swift
+@@ -4,7 +4,22 @@ import StoreKit
+
+ @available(iOS 15.0, *)
+ private class SK2State {
+-    var products: [String: Product] = [:]
++    // A timed-out catalogue read can finish after a retry has started.
++    private let productsLock = NSLock()
++    private var products: [String: Product] = [:]
++
++    func cache(_ product: Product) {
++        productsLock.lock()
++        defer { productsLock.unlock() }
++        products[product.id] = product
++    }
++
++    func product(for id: String) -> Product? {
++        productsLock.lock()
++        defer { productsLock.unlock() }
++        return products[id]
++    }
++
+     /// Transactions emitted to JS and not yet finished. Access must be
+     /// serialized on the main thread (same as processedTransactionIds below):
+     /// the detached Transaction.updates observer, emitTransactionUpdate(),
+@@ -201,7 +216,7 @@ public class PurchasePlugin: CAPPlugin, CAPBridgedPlugin {
+                 var validIds = Set<String>()
+
+                 for product in storeProducts {
+-                    sk2.products[product.id] = product
++                    sk2.cache(product)
+                     validProducts.append(await productToDict(product))
+                     validIds.insert(product.id)
+                 }
+@@ -230,7 +245,7 @@ public class PurchasePlugin: CAPPlugin, CAPBridgedPlugin {
+         let quantity = call.getInt("quantity") ?? 1
+         debugLog("purchase: \(productId) quantity:\(quantity)")
+
+-        guard let product = sk2.products[productId] else {
++        guard let product = sk2.product(for: productId) else {
+             call.reject("Product not loaded: \(productId)")
+             return
+         }
+diff --git base/package.json new/package.json
+index b389153..e6352b6 100644
+--- base/package.json
++++ new/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "capacitor-plugin-cdv-purchase",
+-  "version": "13.20.0-barsuk.4",
++  "version": "13.20.0-barsuk.5",
+   "description": "In-App Purchases for Capacitor \u2014 iOS (StoreKit 2) and Android (Google Play Billing)",
+   "main": "dist/index.js",
+   "module": "dist/index.js",
+diff --git base/www/store.js new/www/store.js
+index 24ed5e3..31c636c 100644
+--- base/www/store.js
++++ new/www/store.js
+@@ -1022,17 +1022,30 @@ var CdvPurchase;
+                         // Storefront refresh runs in parallel with product / receipt loading.
+                         // Failure or timeout is absorbed so it never blocks store readiness.
+                         const storefrontRefresh = context.storefronts.refreshWith(adapter).catch(() => { });
++                        // Return catalogue errors promptly so receipt loading
++                        // can continue. Refresh offers in the background without
++                        // restarting the store or registering listeners again.
++                        const loadCatalogue = async () => {
++                            const items = await adapter.loadProducts(platformProducts);
++                            if (items.some(item => item.code === CdvPurchase.ErrorCode.LOAD)) {
++                                const retry = adapter.retry || (adapter.retry = new CdvPurchase.Internal.Retry());
++                                retry.retry(() => loadCatalogue().then(updated => {
++                                    context.listener.productsUpdated(adapter.id, updated.filter(p => p instanceof CdvPurchase.Product));
++                                }).catch(error => log.warn(String(error))));
++                            }
++                            return items;
++                        };
+                         let loadProductsResult = [];
+                         let loadReceiptsResult = [];
+                         if (platformProducts.length > 0) {
+                             if (adapter.supportsParallelLoading) {
+                                 [loadProductsResult, loadReceiptsResult] = yield Promise.all([
+-                                    adapter.loadProducts(platformProducts),
++                                    loadCatalogue(),
+                                     adapter.loadReceipts()
+                                 ]);
+                             }
+                             else {
+-                                loadProductsResult = yield adapter.loadProducts(platformProducts);
++                                loadProductsResult = yield loadCatalogue();
+                                 loadReceiptsResult = yield adapter.loadReceipts();
+                             }
+                             log.info(`${adapter.name} products loaded: ${JSON.stringify(loadProductsResult)}`);
+@@ -3344,6 +3357,14 @@ var CdvPurchase;
+          *
+          * Special case, when the device goes online, it'll trigger all retry callback in the queue.
+          */
++        // Only idempotent native reads and setup have a deadline. An order
++        // or finish must never be inferred from elapsed time.
++        Internal.nativeRead = function (request) {
++            let timer;
++            return Promise.race([Promise.resolve().then(request), new Promise((_, reject) => {
++                timer = setTimeout(() => reject(new Error('Store read timed out')), 12000);
++            })]).finally(() => clearTimeout(timer));
++        };
+         class Retry {
+             constructor(minTimeout = 5000, maxTimeout = 120000) {
+                 this.maxTimeout = 120000;
+@@ -4051,7 +4072,7 @@ var CdvPurchase;
+                         this.log.debug(`Products loaded: ${JSON.stringify(ret)}`);
+                         resolve(ret);
+                     }), (code, message) => {
+-                        return products.map(p => appStoreError(code, message, null));
++                        resolve(products.map(p => appStoreError(code, message, p.id)));
+                     });
+                 });
+             }
+@@ -4470,7 +4491,7 @@ var CdvPurchase;
+                     });
+                 }
+                 load(productIds, success, error) {
+-                    this.plugin.load({ productIds })
++                    CdvPurchase.Internal.nativeRead(() => this.plugin.load({ productIds }))
+                         .then((result) => success(result.validProducts, result.invalidProductIds))
+                         .catch((err) => error(CdvPurchase.ErrorCode.LOAD, (err === null || err === void 0 ? void 0 : err.message) || 'load failed'));
+                 }
+@@ -6608,7 +6629,9 @@ var CdvPurchase;
+                                 return;
+                             }
+                             this.context.error(playStoreError(CdvPurchase.ErrorCode.SETUP, "Init failed - " + err, null));
+-                            this.retry.retry(() => this.initialize());
++                            // Keep the original waiter and callbacks. Re-entering
++                            // initialize() returns its own pending promise.
++                            this.retry.retry(() => this.bridge.init(iabReady, iabError, iabOptions));
+                         };
+                         this.bridge.init(iabReady, iabError, iabOptions);
+                     });
+@@ -6641,14 +6664,16 @@ var CdvPurchase;
+                 return new Promise((resolve) => {
+                     this.log.debug("Load: " + JSON.stringify(products));
+                     /** Called when a list of product definitions have been loaded */
++                    const failed = message => {
++                        const error = playStoreError(CdvPurchase.ErrorCode.LOAD, message, null);
++                        resolve([error]);
++                        this.context.error(error);
++                    };
+                     const iabLoaded = (validProducts) => {
+                         this.log.debug("Loaded: " + JSON.stringify(validProducts));
+                         // Add type check to handle invalid responses
+                         if (!Array.isArray(validProducts)) {
+-                            const message = `Invalid product list received: ${JSON.stringify(validProducts)}, retrying later...`;
+-                            this.log.warn(message);
+-                            this.retry.retry(go);
+-                            this.context.error(playStoreError(CdvPurchase.ErrorCode.LOAD, message, null));
++                            failed('Invalid product list');
+                             return;
+                         }
+                         const ret = products.map(registeredProduct => {
+@@ -6667,9 +6692,7 @@ var CdvPurchase;
+                         const { inAppSkus, subsSkus } = this.getSkusOf(products);
+                         this.log.debug("getAvailableProducts: " + JSON.stringify(inAppSkus) + " | " + JSON.stringify(subsSkus));
+                         this.bridge.getAvailableProducts(inAppSkus, subsSkus, iabLoaded, (err) => {
+-                            // failed to load products, retry later.
+-                            this.retry.retry(go);
+-                            this.context.error(playStoreError(CdvPurchase.ErrorCode.LOAD, 'Loading product info failed - ' + err + ' - retrying later...', null));
++                            failed('Loading product info failed - ' + err);
+                         });
+                     };
+                     go();
+@@ -6688,7 +6711,10 @@ var CdvPurchase;
+                     const firstProduct = transaction.products[0];
+                     if (!firstProduct)
+                         return resolve(playStoreError(CdvPurchase.ErrorCode.FINISH, 'Cannot finish a transaction with no product', null));
+-                    const product = this._products.getProduct(firstProduct.id);
++                    // A paid receipt can outlive a failed price query. Its
++                    // registered type still determines consume vs acknowledge.
++                    const product = this._products.getProduct(firstProduct.id)
++                        || this.context.registeredProducts.find(this.id, firstProduct.id);
+                     if (!product)
+                         return resolve(playStoreError(CdvPurchase.ErrorCode.FINISH, 'Cannot finish transaction, unknown product ' + firstProduct.id, firstProduct.id));
+                     const receipt = this._receipts.find(r => r.hasTransaction(transaction));
+@@ -6771,6 +6797,14 @@ var CdvPurchase;
+              */
+             onSetPurchases(purchases) {
+                 this.log.debug("onSetPurchases: " + JSON.stringify(purchases));
++                // Only setPurchases is a complete snapshot. A consumed
++                // token or a purchase update says nothing about other tokens.
++                // GooglePlay generates one receipt for each purchase
++                const removedReceipts = this.receipts.filter(r => !purchases.find(p => p.purchaseToken === r.purchaseToken));
++                if (removedReceipts.length > 0) {
++                    this.log.debug("Removed purchases: " + removedReceipts.map(r => r.purchaseToken).join(', '));
++                    removedReceipts.forEach(receipt => receipt.removed());
++                }
+                 this.onPurchasesUpdated(purchases);
+                 this.context.listener.receiptsReady(CdvPurchase.Platform.GOOGLE_PLAY);
+                 // Schedule refreshes for subscriptions without expiration dates
+@@ -6779,17 +6813,10 @@ var CdvPurchase;
+             /**
+              * Called when the platform reports updates for some purchases
+              *
+-             * Notice that purchases can be removed from the array, we should handle that so they stop
+-             * being "owned" by the user.
++             * Missing receipts are reconciled only by onSetPurchases.
+              */
+             onPurchasesUpdated(purchases) {
+                 this.log.debug("onPurchaseUpdated: " + purchases.map(p => p.orderId).join(', '));
+-                // GooglePlay generates one receipt for each purchase
+-                const removedReceipts = this.receipts.filter(r => !purchases.find(p => p.purchaseToken === r.purchaseToken));
+-                if (removedReceipts.length > 0) {
+-                    this.log.debug("Removed purchases: " + removedReceipts.map(r => r.purchaseToken).join(', '));
+-                    removedReceipts.forEach(receipt => receipt.removed());
+-                }
+                 purchases.forEach(purchase => {
+                     var _a;
+                     const existingReceipt = this.receipts.find(r => r.purchaseToken === purchase.purchaseToken);
+@@ -7099,6 +7126,15 @@ var CdvPurchase;
+                         fail('Capacitor PurchasePlugin not available');
+                         return;
+                     }
++                    if (!this.listening) {
++                        this.listening = true;
++                        this.listen(plugin);
++                    }
++                    CdvPurchase.Internal.nativeRead(() => plugin.init())
++                        .then(() => success())
++                        .catch((err) => fail(err?.message || 'init failed', err?.code));
++                }
++                listen(plugin) {
+                     plugin.addListener('setPurchases', (data) => {
+                         if (this.options.onSetPurchases) {
+                             this.options.onSetPurchases(data.purchases);
+@@ -7119,10 +7155,6 @@ var CdvPurchase;
+                             this.options.onPriceChangeConfirmationResult(data.result);
+                         }
+                     });
+-                    // Initialize the native billing client
+-                    plugin.init()
+-                        .then(() => success())
+-                        .catch((err) => fail((err === null || err === void 0 ? void 0 : err.message) || 'init failed', err === null || err === void 0 ? void 0 : err.code));
+                 }
+                 load(success, fail, skus, inAppSkus, subsSkus) {
+                     if (this.options.showLog) {
+@@ -7131,7 +7163,7 @@ var CdvPurchase;
+                     // Note: The adapter never calls load() directly — it uses
+                     // getAvailableProducts(). This implementation is for interface
+                     // completeness and passes all parameters through.
+-                    this.plugin.getAvailableProducts({ inAppSkus, subsSkus })
++                    CdvPurchase.Internal.nativeRead(() => this.plugin.getAvailableProducts({ inAppSkus, subsSkus }))
+                         .then(() => success())
+                         .catch((err) => fail((err === null || err === void 0 ? void 0 : err.message) || 'load failed', err === null || err === void 0 ? void 0 : err.code));
+                 }
+@@ -7185,7 +7217,7 @@ var CdvPurchase;
+                     if (this.options.showLog) {
+                         log('getAvailableProducts()');
+                     }
+-                    this.plugin.getAvailableProducts({ inAppSkus, subsSkus })
++                    CdvPurchase.Internal.nativeRead(() => this.plugin.getAvailableProducts({ inAppSkus, subsSkus }))
+                         .then((result) => success(result.products))
+                         .catch((err) => fail((err === null || err === void 0 ? void 0 : err.message) || 'getAvailableProducts failed', err === null || err === void 0 ? void 0 : err.code));
+                 }

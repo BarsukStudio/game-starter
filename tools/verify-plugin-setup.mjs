@@ -194,6 +194,13 @@ export function verifyPluginSetup({ root, targets, diagnostics = false, consent 
       check(/^(https:|file:)/.test(version) ? entry?.resolved === version : entry?.version === version, `${name}: resolved lockfile entry differs from the baseline.`);
       if (version.startsWith('file:')) {
         const archive = manifest.localArchives?.[name];
+        if (name === 'capacitor-plugin-cdv-purchase') {
+          const entryPath = path.join(root, key, 'dist/index.js');
+          check(actual.main === 'dist/index.js' && actual.module === 'dist/index.js'
+            && actual.exports?.['.']?.import === './dist/index.js'
+            && fs.existsSync(entryPath) && createHash('sha256').update(fs.readFileSync(entryPath)).digest('hex') === archive.entrySha256,
+          'Purchase plugin: expected the reviewed dist/index.js entry point.');
+        }
         check(Boolean(archive) && entry?.integrity === archive.integrity && actual.version === archive.version,
           `${name}: local candidate archive must match the reviewed integrity and version.`);
       }

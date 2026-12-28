@@ -144,7 +144,7 @@ class Plugin {
     boolean subscriptionsSupported = true;
     final List<String> events = Collections.synchronizedList(new ArrayList<>());
 
-    private void executeServiceRequest(final Runnable runnable) { runnable.run(); }
+    private void executeServiceRequest(final Runnable runnable, Runnable failed) { runnable.run(); }
     public boolean areSubscriptionsSupported() { return subscriptionsSupported; }
     private void storePurchase(Purchase p) {}
     private List<Purchase> purchasesToJson(final List<Purchase> purchases) { return new ArrayList<>(purchases); }

@@ -197,3 +197,10 @@ test('CAS collector preserves revenue quality and deduplicates callbacks on both
   assert.equal(invalid.revenue_status, 'invalid');
   assert.equal(invalid.revenue_amount, undefined);
 });
+
+test('CAS export refuses an unreviewed archive before writing the seed', t => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'starter-cas-'));
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  assert.throws(() => exportTemplate({ nativeStack: 'cas', out, casArchive: import.meta.filename }), /integrity/);
+  assert.deepEqual(fs.readdirSync(out), []);
+});

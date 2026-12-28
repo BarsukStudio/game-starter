@@ -146,7 +146,7 @@ func unverified(_ id: UInt64, _ product: String) -> VerificationResult<Transacti
     init(_ name: String) {
         self.name = name
         timeline.reset()
-        for id in ["coins", "gems"] { plugin.sk2.products[id] = Product(id: id) }
+        for id in ["coins", "gems"] { plugin.sk2.cache(Product(id: id)) }
     }
     // Starts purchase() and returns once it awaits the store, i.e. is in flight.
     func purchase(_ product: String) async -> Int {

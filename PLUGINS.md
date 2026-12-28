@@ -75,13 +75,14 @@ existing blocks; never overwrite an entire native file with a snippet.
 ## 2. Native advertising and purchases
 
 - The purchase baseline is the reviewed local archive
-  `template/vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.4.tgz` (npm
-  13.20.0 with three iOS bridge changes and one Android bridge change;
-  `localArchives` holds its integrity, and `export-template` copies it into the
-  seed's `vendor/`). It is the only accepted pin: the stock npm `13.20.0` package
-  carries neither reviewed bridge. It is built with `npm pack` from the unpacked
-  previous archive with the changed sources and the bumped `version`, so the two
-  archives differ only in those files. On iOS 15, where StoreKit 2
+  `template/vendor/capacitor-plugin-cdv-purchase-13.20.0-barsuk.5.tgz`.
+  Run `node tools/repack-purchase.mjs` from a source checkout with Git history to
+  reproduce it from the previous reviewed archive and `patches/purchase.patch`.
+  The verifier checks the shipped JS entry, Android and iOS bridge hashes.
+  Billing calls retain their own responses across concurrent finishes, only a
+  full snapshot removes receipts, and catalogue failures allow receipt loading
+  while offer metadata retries. The same JS changes apply to the legacy bundle.
+  On iOS 15, where StoreKit 2
   supports purchases/Restore but `AppTransaction` requires iOS 16, `refreshReceipts`
   supplies application metadata instead of rejecting, so Restore does not fail. A
   StoreKit transaction that failed verification is never delivered: the JS layer
